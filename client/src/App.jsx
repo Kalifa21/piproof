@@ -9,8 +9,9 @@ const IS_SANDBOX = import.meta.env.VITE_PI_SANDBOX !== 'false';
 
 export default function App() {
   const [user, setUser] = useState(null);
-  const [statusMsg, setStatusMsg] = useState('Ready on Pi Sandbox — sign in to claim passes or host an event.');
+  const [statusMsg, setStatusMsg] = useState('Ready — sign in with Pi to claim passes or host an event.');
   const [events, setEvents] = useState([]);
+  const [loadingEvents, setLoadingEvents] = useState(true);
   const [myTickets, setMyTickets] = useState([]);
   const [activeTab, setActiveTab] = useState('events');
   const [focusedSlug, setFocusedSlug] = useState(null);
@@ -59,11 +60,14 @@ export default function App() {
   };
 
   const loadEvents = async () => {
+    setLoadingEvents(true);
     try {
       const res = await axios.get(`${API_URL}/events`);
       if (res.data.success) setEvents(res.data.events);
     } catch (err) {
       console.error('Failed to load events:', err.message);
+    } finally {
+      setLoadingEvents(false);
     }
   };
 
@@ -208,6 +212,31 @@ export default function App() {
     }
   };
 
+  const handleDeleteEvent = async (ev) => {
+    if (!user) return setStatusMsg('Sign in with Pi first to manage your events.');
+    const confirmed = window.confirm(
+      `Delete "${ev.title}"? This will also remove all issued passes for it.`
+    );
+    if (!confirmed) return;
+
+    try {
+      const res = await axios.delete(`${API_URL}/events/${ev._id}`, {
+        data: { host_uid: user.pi_uid }
+      });
+      if (res.data.success) {
+        setStatusMsg(`Deleted "${ev.title}" and cleared its passes.`);
+        if (selectedHostEventId === ev._id) {
+          setSelectedHostEventId(null);
+          setRosterData(null);
+        }
+        loadEvents();
+        loadMyTickets(user.pi_uid);
+      }
+    } catch (err) {
+      setStatusMsg(err.response?.data?.error || 'Could not delete event.');
+    }
+  };
+
   const handleClaimFree = async (ev) => {
     if (!user) return setStatusMsg('Sign in with Pi first — one verified Pioneer, one pass.');
     try {
@@ -344,6 +373,34 @@ export default function App() {
   const handleCheckin = async (e) => {
     e.preventDefault();
     await submitCheckinCode(qrInput);
+  };
+
+  const exportRosterCsv = () => {
+    if (!rosterData || !rosterData.attendees?.length) {
+      setStatusMsg('No attendees to export yet.');
+      return;
+    }
+    const header = ['Username', 'Pi UID', 'Status', 'Checked In At', 'TxID'];
+    const rows = rosterData.attendees.map((a) => [
+      `@${a.attendee_username}`,
+      a.attendee_uid,
+      a.status,
+      a.checked_in_at ? new Date(a.checked_in_at).toISOString() : '',
+      a.txid || ''
+    ]);
+    const csv = [header, ...rows]
+      .map((r) => r.map((v) => `"${String(v).replace(/"/g, '""')}"`).join(','))
+      .join('\n');
+
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    const safeName = (rosterData.event?.title || 'event').toLowerCase().replace(/[^a-z0-9]+/g, '-');
+    link.href = url;
+    link.download = `piproof-roster-${safeName}.csv`;
+    link.click();
+    URL.revokeObjectURL(url);
+    setStatusMsg(`Exported CSV roster for "${rosterData.event?.title}"!`);
   };
 
   const fallbackCopy = (url) => {
@@ -507,6 +564,7 @@ export default function App() {
       if (focusedSlug && ev.slug !== focusedSlug) return false;
       if (typeFilter === 'free' && ev.ticket_type !== 'free') return false;
       if (typeFilter === 'paid' && ev.ticket_type === 'free') return false;
+      if (typeFilter === 'mine' && ev.host_uid !== user?.pi_uid) return false;
       if (searchQuery.trim()) {
         const q = searchQuery.toLowerCase();
         const hit =
@@ -670,6 +728,14 @@ export default function App() {
                 >
                   Paid &amp; Deposits
                 </button>
+                {user && (
+                  <button
+                    onClick={() => setTypeFilter('mine')}
+                    className={`btn btn-sm ${typeFilter === 'mine' ? 'btn-dark' : ''}`}
+                  >
+                    Hosted by Me ({myHostedEvents.length})
+                  </button>
+                )}
               </div>
 
               {focusedSlug && (
@@ -705,7 +771,11 @@ export default function App() {
             </div>
           </div>
 
-          {displayedEvents.length === 0 ? (
+          {loadingEvents ? (
+            <div className="panel">
+              <p style={{ margin: 0, fontWeight: 700 }}>Loading live events...</p>
+            </div>
+          ) : displayedEvents.length === 0 ? (
             <div className="panel">
               <p style={{ margin: 0, fontWeight: 700 }}>
                 Nothing matches this view yet. Hit <strong>Host Event</strong> to spin up a new gathering!
@@ -715,7 +785,9 @@ export default function App() {
             displayedEvents.map((ev, index) => {
               const soldOut = ev.tickets_claimed >= ev.max_capacity;
               const isPaidOrDeposit = ev.ticket_type !== 'free';
+              const isHost = user?.pi_uid === ev.host_uid;
               const pct = Math.min(100, Math.round((ev.tickets_claimed / Math.max(1, ev.max_capacity)) * 100));
+              const isHot = !soldOut && pct >= 80;
 
               return (
                 <article
@@ -733,6 +805,8 @@ export default function App() {
                         <span className="tag">
                           {soldOut ? 'FULL HOUSE' : `${Math.max(0, ev.max_capacity - ev.tickets_claimed)} SPOTS LEFT`}
                         </span>
+                        {isHot && <span className="tag tag-hot">SELLING FAST</span>}
+                        {isHost && <span className="tag tag-dark">YOUR EVENT</span>}
                       </div>
 
                       <h2 className="event-title">{ev.title}</h2>
@@ -756,6 +830,14 @@ export default function App() {
                       <button onClick={() => copyInvite(ev)} className="btn btn-sm">
                         Share Invite
                       </button>
+                      {isHost && (
+                        <button
+                          onClick={() => handleDeleteEvent(ev)}
+                          className="btn btn-sm btn-danger"
+                        >
+                          Delete
+                        </button>
+                      )}
                     </div>
                   </div>
 
@@ -768,7 +850,7 @@ export default function App() {
                     </div>
                     <div className="cap-track">
                       <div
-                        className={`cap-fill ${index % 2 === 1 ? 'gold' : ''}`}
+                        className={`cap-fill ${isHot ? 'hot' : index % 2 === 1 ? 'gold' : ''}`}
                         style={{ width: `${pct}%` }}
                       />
                     </div>
@@ -925,47 +1007,30 @@ export default function App() {
                     <span className="tag">@{t.attendee_username}</span>
                   </div>
 
-                  <h3 style={{ margin: '0 0 8px', fontSize: '1.28rem' }}>
-                    {t.event_id?.title || 'Event Pass'}
+                  <h3 style={{ margin: '0 0 6px', fontSize: '1.25rem' }}>
+                    {t.event_id?.title || 'Verified Event Pass'}
                   </h3>
+                  <p className="event-desc" style={{ marginBottom: 12 }}>
+                    {t.event_id?.location || 'Pi Network'} • {t.event_id?.start_time || 'Scheduled Event'}
+                  </p>
 
-                  <span className="meta-label">Pass Code</span>
                   <code className="secret-code">{t.qr_secret}</code>
 
-                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                    <button
-                      onClick={() => downloadTicketPng(t)}
-                      className="btn btn-sm btn-gold"
-                    >
-                      Download Pass (PNG)
-                    </button>
-                    <button
-                      onClick={() => setFullscreenPass(t)}
-                      className="btn btn-sm"
-                    >
+                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 12 }}>
+                    <button onClick={() => setFullscreenPass(t)} className="btn btn-purple btn-sm">
                       Fullscreen QR
                     </button>
-                    <button
-                      onClick={() => copySecret(t.qr_secret)}
-                      className="btn btn-sm btn-purple"
-                    >
+                    <button onClick={() => downloadTicketPng(t)} className="btn btn-gold btn-sm">
+                      Download PNG
+                    </button>
+                    <button onClick={() => copySecret(t.qr_secret)} className="btn btn-sm">
                       Copy Code
                     </button>
                   </div>
                 </div>
 
-                <div
-                  className="ticket-stub-divider"
-                  onClick={() => setFullscreenPass(t)}
-                  style={{ cursor: 'pointer' }}
-                  title="Tap to enlarge for door scan"
-                >
-                  <div className="qr-box">
-                    <QRCodeSVG id={`qr-svg-${t._id}`} value={t.qr_secret} size={118} />
-                  </div>
-                  <span style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: '0.7rem', fontWeight: 700 }}>
-                    TAP TO ENLARGE
-                  </span>
+                <div className="ticket-qr-box" onClick={() => setFullscreenPass(t)} title="Tap to enlarge">
+                  <QRCodeSVG id={`qr-svg-${t._id}`} value={t.qr_secret} size={132} />
                 </div>
               </div>
             ))
@@ -976,160 +1041,139 @@ export default function App() {
       {activeTab === 'checkin' && (
         <div className="stack-lg">
           <div className="panel">
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap', marginBottom: 8 }}>
-              <h2 style={{ margin: 0 }}>Door Check-In</h2>
-              <button
-                type="button"
-                onClick={handleStartCamera}
-                className={`btn btn-sm ${cameraActive ? 'btn-dark' : 'btn-gold'}`}
-              >
-                {cameraActive ? 'Stop Camera' : '📷 Open Camera Scanner'}
+            <h2 style={{ marginTop: 0, marginBottom: 6 }}>Door Check-In Scanner</h2>
+            <p className="event-desc" style={{ marginBottom: 14 }}>
+              Scan a guest's QR pass or paste the secret code below. Duplicate scans are automatically rejected.
+            </p>
+
+            <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginBottom: 12 }}>
+              <button onClick={handleStartCamera} className={`btn ${cameraActive ? 'btn-danger' : 'btn-purple'}`}>
+                {cameraActive ? 'Stop Camera' : 'Scan QR with Camera'}
               </button>
             </div>
 
-            <p className="event-desc" style={{ marginBottom: 14 }}>
-              Point your camera at a guest's QR code or paste their pass code below to verify entry.
-            </p>
-
             {cameraActive && (
-              <div className="scanner-box">
-                <div id={SCANNER_ELEMENT_ID} className="scanner-viewport" />
-              </div>
+              <div
+                id={SCANNER_ELEMENT_ID}
+                style={{
+                  maxWidth: 320,
+                  marginBottom: 14,
+                  border: '3px solid #0B0E14',
+                  borderRadius: 12,
+                  overflow: 'hidden'
+                }}
+              />
             )}
 
-            <div className="scanner-or">Or enter pass code manually</div>
-
-            <form onSubmit={handleCheckin} style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+            <form onSubmit={handleCheckin} style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
               <input
                 className="input"
                 style={{ flex: '1 1 240px' }}
-                placeholder="Paste guest pass code..."
+                placeholder="Paste pass secret code..."
                 value={qrInput}
                 onChange={(e) => setQrInput(e.target.value)}
-                required
               />
-              <button type="submit" className="btn btn-purple">
-                Verify Entry
+              <button type="submit" className="btn btn-gold">
+                Verify Pass
               </button>
             </form>
 
             {checkinResult && (
               <div
-                className="status-bar"
-                style={{
-                  marginTop: 16,
-                  marginBottom: 0,
-                  borderLeftColor: checkinResult.ok ? '#6D28D9' : '#DC2626',
-                  background: checkinResult.ok ? 'rgba(109, 40, 217, 0.14)' : 'rgba(254, 202, 202, 0.92)'
-                }}
+                className={`status-bar ${checkinResult.ok ? 'ok-bar' : 'err-bar'}`}
+                style={{ marginTop: 14, marginBottom: 0 }}
               >
-                {checkinResult.ok ? (
-                  <span>
-                    Checked in @{checkinResult.data.attendee} ({checkinResult.data.ticket_type.toUpperCase()}) — good to go!
-                  </span>
-                ) : (
-                  <span>{checkinResult.error}</span>
-                )}
+                {checkinResult.ok
+                  ? `CHECKED IN: @${checkinResult.data.attendee} (${checkinResult.data.ticket_type})`
+                  : checkinResult.error}
               </div>
             )}
           </div>
 
           <div className="panel">
-            <h2 style={{ marginTop: 0, marginBottom: 4 }}>My Hosted Events &amp; Guest Roster</h2>
-            <p className="event-desc" style={{ marginBottom: 14 }}>
-              Inspect who claimed a pass, who checked in at the door, and who is still pending (or a deposit no-show).
-            </p>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginBottom: 12 }}>
+              <h2 style={{ margin: 0 }}>Host Guest Roster</h2>
+              {rosterData?.attendees?.length > 0 && (
+                <button onClick={exportRosterCsv} className="btn btn-sm btn-gold">
+                  Export CSV
+                </button>
+              )}
+            </div>
 
             {!user ? (
-              <p style={{ margin: 0, fontWeight: 700 }}>
-                Sign in with Pi to manage your hosted events.
-              </p>
+              <p className="event-desc" style={{ margin: 0 }}>Sign in with Pi to manage your hosted events.</p>
             ) : myHostedEvents.length === 0 ? (
-              <p style={{ margin: 0, fontWeight: 700 }}>
-                You haven't hosted any events yet. Switch to <strong>Host Event</strong> to publish one.
-              </p>
+              <p className="event-desc" style={{ margin: 0 }}>You haven't hosted any events yet.</p>
             ) : (
-              <div>
-                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <>
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 14 }}>
                   {myHostedEvents.map((ev) => (
                     <button
                       key={ev._id}
                       onClick={() => loadHostRoster(ev._id)}
                       className={`btn btn-sm ${selectedHostEventId === ev._id ? 'btn-purple' : ''}`}
                     >
-                      {ev.title} ({ev.tickets_claimed}/{ev.max_capacity})
+                      {ev.title}
                     </button>
                   ))}
                 </div>
 
-                {loadingRoster && (
-                  <p style={{ fontWeight: 700, marginTop: 14 }}>Loading guest roster...</p>
-                )}
-
-                {rosterData && !loadingRoster && (
-                  <div style={{ marginTop: 16 }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
-                      <div>
-                        <span className="tag tag-purple">
-                          {rosterData.event.ticket_type.toUpperCase()}
-                          {rosterData.event.ticket_type !== 'free' ? ` · ${rosterData.event.price_pi} π` : ''}
-                        </span>
-                        <h3 style={{ margin: '6px 0 0' }}>{rosterData.event.title}</h3>
-                      </div>
-                      <button
-                        onClick={() => copyInvite(rosterData.event)}
-                        className="btn btn-sm btn-gold"
-                      >
-                        Copy Invite Link
-                      </button>
-                    </div>
-
-                    <div className="stat-strip">
-                      <div className="stat-box">
+                {loadingRoster ? (
+                  <p style={{ margin: 0, fontWeight: 700 }}>Loading guest roster...</p>
+                ) : rosterData ? (
+                  <div>
+                    <div className="meta-grid" style={{ marginBottom: 14 }}>
+                      <div className="meta-cell">
                         <span className="meta-label">Claimed</span>
                         <span className="meta-value">{rosterData.stats.total_claimed}</span>
                       </div>
-                      <div className="stat-box">
+                      <div className="meta-cell">
                         <span className="meta-label">Checked In</span>
                         <span className="meta-value">{rosterData.stats.checked_in}</span>
                       </div>
-                      <div className="stat-box">
-                        <span className="meta-label">
-                          {rosterData.event.ticket_type === 'deposit' ? 'Pending / No-Show' : 'Not Scanned'}
-                        </span>
+                      <div className="meta-cell">
+                        <span className="meta-label">Pending / No-Show</span>
                         <span className="meta-value">{rosterData.stats.pending_or_noshow}</span>
                       </div>
                     </div>
 
                     {rosterData.attendees.length === 0 ? (
-                      <p style={{ marginTop: 14, color: 'var(--ink-soft)' }}>
-                        No guests have claimed a pass for this event yet.
-                      </p>
+                      <p className="event-desc" style={{ margin: 0 }}>No passes claimed yet for this event.</p>
                     ) : (
-                      <div className="roster-list">
-                        {rosterData.attendees.map((guest) => (
-                          <div key={guest._id} className="roster-row">
-                            <div>
-                              <strong>@{guest.attendee_username}</strong>
-                              <div style={{ fontSize: '0.74rem', fontFamily: 'JetBrains Mono, monospace', color: 'var(--ink-soft)' }}>
-                                UID {guest.attendee_uid.slice(0, 10)}...
-                                {guest.txid ? ` • TX ${guest.txid.slice(0, 8)}...` : ''}
+                      <div style={{ display: 'grid', gap: 8 }}>
+                        {rosterData.attendees.map((a) => {
+                          const isDeposit = rosterData.event?.ticket_type === 'deposit';
+                          const checkedIn = a.status === 'checked_in';
+                          return (
+                            <div key={a._id} className="roster-row">
+                              <div>
+                                <strong>@{a.attendee_username}</strong>
+                                {a.checked_in_at && (
+                                  <div style={{ fontSize: '0.74rem', color: '#475569' }}>
+                                    Scanned: {new Date(a.checked_in_at).toLocaleString()}
+                                  </div>
+                                )}
+                              </div>
+                              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                                <span className={`tag ${checkedIn ? 'tag-gold' : 'tag-purple'}`}>
+                                  {checkedIn ? 'CHECKED IN' : 'NOT SCANNED'}
+                                </span>
+                                {isDeposit && (
+                                  <span className={`tag ${checkedIn ? 'tag-dark' : 'tag-hot'}`}>
+                                    {checkedIn ? 'REFUND ELIGIBLE' : 'DEPOSIT HELD / NO-SHOW'}
+                                  </span>
+                                )}
                               </div>
                             </div>
-                            <span className={`tag ${guest.status === 'checked_in' ? 'tag-purple' : 'tag-gold'}`}>
-                              {guest.status === 'checked_in'
-                                ? 'CHECKED IN'
-                                : rosterData.event.ticket_type === 'deposit'
-                                ? 'DEPOSIT LOCKED'
-                                : 'ISSUED'}
-                            </span>
-                          </div>
-                        ))}
+                          );
+                        })}
                       </div>
                     )}
                   </div>
+                ) : (
+                  <p className="event-desc" style={{ margin: 0 }}>Select one of your events above to view attendees.</p>
                 )}
-              </div>
+              </>
             )}
           </div>
         </div>

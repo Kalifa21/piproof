@@ -9,6 +9,7 @@
   --pi-purple: #6D28D9;
   --pi-purple-bright: #7C3AED;
   --gold: #F59E0B;
+  --hot: #EF4444;
   --line: 3px solid #0B0E14;
   --line-thin: 2px solid #0B0E14;
   --shadow: 6px 6px 0px #0B0E14;
@@ -135,6 +136,11 @@ body {
   color: #FFFFFF;
 }
 
+.btn-danger {
+  background: #FEE2E2;
+  color: #991B1B;
+}
+
 .btn-sm {
   min-height: 38px;
   padding: 7px 11px;
@@ -158,6 +164,18 @@ body {
   gap: 12px;
   font-weight: 700;
   font-size: 0.92rem;
+}
+
+.status-bar.ok-bar {
+  background: #DCFCE7;
+  color: #14532D;
+  border-left-color: #15803D;
+}
+
+.status-bar.err-bar {
+  background: #FEE2E2;
+  color: #991B1B;
+  border-left-color: var(--hot);
 }
 
 /* Cards & Stack */
@@ -258,6 +276,10 @@ body {
   background: var(--gold);
 }
 
+.cap-fill.hot {
+  background: var(--hot);
+}
+
 /* Aligned 2-Column Metadata Grid */
 .meta-grid {
   display: grid;
@@ -315,6 +337,16 @@ body {
 .tag-gold {
   background: var(--gold);
   color: var(--ink);
+}
+
+.tag-dark {
+  background: var(--ink);
+  color: #FFFFFF;
+}
+
+.tag-hot {
+  background: #FEE2E2;
+  color: #991B1B;
 }
 
 .filter-row {

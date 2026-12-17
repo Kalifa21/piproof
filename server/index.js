@@ -418,6 +418,37 @@ app.get('/api/events/:eventId/attendees', async (req, res) => {
   }
 });
 
+// Delete an event and its tickets (host only)
+app.delete('/api/events/:eventId', async (req, res) => {
+  try {
+    const { eventId } = req.params;
+    const { host_uid } = req.body;
+
+    if (!host_uid) {
+      return res.status(400).json({ success: false, error: 'Missing host_uid.' });
+    }
+
+    const event = await Event.findById(eventId);
+    if (!event) {
+      return res.status(404).json({ success: false, error: 'Event not found.' });
+    }
+
+    if (event.host_uid !== host_uid) {
+      return res.status(403).json({
+        success: false,
+        error: 'Only the event host can delete this event.'
+      });
+    }
+
+    await Ticket.deleteMany({ event_id: eventId });
+    await Event.findByIdAndDelete(eventId);
+
+    res.json({ success: true, deletedEventId: eventId });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
 app.listen(PORT, () => {
   console.log(`PiProof Server running on port ${PORT}`);
 });
