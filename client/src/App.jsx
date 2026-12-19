@@ -7,7 +7,7 @@ const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000/api';
 const SCANNER_ELEMENT_ID = 'piproof-qr-reader';
 const IS_SANDBOX = import.meta.env.VITE_PI_SANDBOX !== 'false';
 
-// B. Date helpers for datetime-local inputs & legacy strings
+// Date helpers for datetime-local inputs & legacy strings
 const formatEventTime = (val) => {
   if (!val) return 'TBA';
   const d = new Date(val);
@@ -88,6 +88,7 @@ export default function App() {
   const lastScannedRef = useRef({ code: '', at: 0 });
   const piInitDoneRef = useRef(false);
   const toastTimerRef = useRef(null);
+  const userRef = useRef(null);
 
   const showToast = (msg, type = 'info') => {
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
@@ -172,6 +173,25 @@ export default function App() {
     if (slug) setFocusedSlug(slug);
     loadEvents();
 
+    const interceptorId = axios.interceptors.response.use(
+      (response) => response,
+      (error) => {
+        const status = error.response?.status;
+        const url = error.config?.url || '';
+        const isAuthVerify = url.includes('/auth/verify');
+
+        if (status === 401 && !isAuthVerify && userRef.current) {
+          delete axios.defaults.headers.common['Authorization'];
+          setUser(null);
+          setMyTickets([]);
+          setSelectedHostEventId(null);
+          setRosterData(null);
+          showToast('Session expired — please sign in with Pi again.', 'error');
+        }
+        return Promise.reject(error);
+      }
+    );
+
     const handleVisibility = () => {
       if (document.hidden) {
         stopCamera();
@@ -180,6 +200,7 @@ export default function App() {
     document.addEventListener('visibilitychange', handleVisibility);
 
     return () => {
+      axios.interceptors.response.eject(interceptorId);
       document.removeEventListener('visibilitychange', handleVisibility);
       if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
       stopCamera();
@@ -205,6 +226,7 @@ export default function App() {
   }, [activeTab, cameraActive]);
 
   useEffect(() => {
+    userRef.current = user;
     if (user?.pi_uid) {
       loadMyTickets(user.pi_uid);
     }
@@ -226,7 +248,6 @@ export default function App() {
         accessToken: auth.accessToken
       });
       if (res.data.success) {
-        // C. Attach signed session token for authenticated host/write routes
         if (res.data.token) {
           axios.defaults.headers.common['Authorization'] = `Bearer ${res.data.token}`;
         }
@@ -234,6 +255,8 @@ export default function App() {
         showToast(`Welcome in, @${res.data.user.username}! Your Pi identity is verified.`, 'success');
       }
     } catch (err) {
+      delete axios.defaults.headers.common['Authorization'];
+      setUser(null);
       showToast(`Couldn't complete Pi sign-in: ${err.message}`, 'error');
     }
   };
