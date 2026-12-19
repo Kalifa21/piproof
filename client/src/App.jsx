@@ -7,6 +7,35 @@ const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000/api';
 const SCANNER_ELEMENT_ID = 'piproof-qr-reader';
 const IS_SANDBOX = import.meta.env.VITE_PI_SANDBOX !== 'false';
 
+// B. Date helpers for datetime-local inputs & legacy strings
+const formatEventTime = (val) => {
+  if (!val) return 'TBA';
+  const d = new Date(val);
+  if (Number.isNaN(d.getTime())) return val;
+  return d.toLocaleString(undefined, {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit'
+  });
+};
+
+const isEventEnded = (val) => {
+  if (!val) return false;
+  const d = new Date(val);
+  if (Number.isNaN(d.getTime())) return false;
+  return d.getTime() < Date.now();
+};
+
+const toDatetimeLocalValue = (val) => {
+  if (!val) return '';
+  const d = new Date(val);
+  if (Number.isNaN(d.getTime())) return '';
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+};
+
 export default function App() {
   const [user, setUser] = useState(null);
   const [toast, setToast] = useState(null);
@@ -197,6 +226,10 @@ export default function App() {
         accessToken: auth.accessToken
       });
       if (res.data.success) {
+        // C. Attach signed session token for authenticated host/write routes
+        if (res.data.token) {
+          axios.defaults.headers.common['Authorization'] = `Bearer ${res.data.token}`;
+        }
         setUser(res.data.user);
         showToast(`Welcome in, @${res.data.user.username}! Your Pi identity is verified.`, 'success');
       }
@@ -264,7 +297,7 @@ export default function App() {
       title: ev.title || '',
       description: ev.description || '',
       location: ev.location || '',
-      start_time: ev.start_time || '',
+      start_time: toDatetimeLocalValue(ev.start_time),
       max_capacity: ev.max_capacity || 50
     });
   };
@@ -580,7 +613,7 @@ export default function App() {
       ctx.fillText(`PIONEER: @${ticket.attendee_username}`, 72, 194);
 
       const loc = ticket.event_id?.location || 'Pi Network';
-      const when = ticket.event_id?.start_time || 'Scheduled Event';
+      const when = formatEventTime(ticket.event_id?.start_time);
       ctx.font = '19px sans-serif';
       ctx.fillText(`${loc}  •  ${when}`.slice(0, 46), 72, 234);
 
@@ -757,6 +790,7 @@ export default function App() {
                   <label>When</label>
                   <input
                     className="input"
+                    type="datetime-local"
                     value={editForm.start_time}
                     onChange={(e) => setEditForm({ ...editForm, start_time: e.target.value })}
                   />
@@ -980,11 +1014,12 @@ export default function App() {
           ) : (
             displayedEvents.map((ev) => {
               const soldOut = ev.tickets_claimed >= ev.max_capacity;
+              const ended = isEventEnded(ev.start_time);
               const isPaidOrDeposit = ev.ticket_type !== 'free';
               const isHost = user?.pi_uid === ev.host_uid;
               const alreadyClaimed = user && claimedEventIds.has(ev._id);
               const pct = Math.min(100, Math.round((ev.tickets_claimed / Math.max(1, ev.max_capacity)) * 100));
-              const isHot = !soldOut && pct >= 80;
+              const isHot = !soldOut && !ended && pct >= 80;
               const icon = ev.ticket_type === 'free' ? '🎟️' : ev.ticket_type === 'paid' ? '⚡' : '🔒';
               const ribbonClass =
                 ev.ticket_type === 'free'
@@ -1010,6 +1045,7 @@ export default function App() {
                         <span className="tag">
                           {soldOut ? 'FULL HOUSE' : `${Math.max(0, ev.max_capacity - ev.tickets_claimed)} SPOTS LEFT`}
                         </span>
+                        {ended && <span className="tag tag-dark">ENDED</span>}
                         {isHot && <span className="tag tag-hot">SELLING FAST</span>}
                         {isHost && <span className="tag tag-dark">YOUR EVENT</span>}
                         {alreadyClaimed && <span className="tag tag-ok">CLAIMED ✓</span>}
@@ -1096,7 +1132,7 @@ export default function App() {
                     </div>
                     <div className="meta-cell">
                       <span className="meta-label">When</span>
-                      <span className="meta-value">{ev.start_time || 'TBA'}</span>
+                      <span className="meta-value">{formatEventTime(ev.start_time)}</span>
                     </div>
                   </div>
                 </article>
@@ -1149,7 +1185,7 @@ export default function App() {
                 <label>When</label>
                 <input
                   className="input"
-                  placeholder="Dec 21, 2026 12:00 AM"
+                  type="datetime-local"
                   value={startTime}
                   onChange={(e) => setStartTime(e.target.value)}
                 />
@@ -1232,7 +1268,7 @@ export default function App() {
                     {t.event_id?.title || 'Verified Event Pass'}
                   </h3>
                   <p className="event-desc" style={{ marginBottom: 12 }}>
-                    {t.event_id?.location || 'Pi Network'} • {t.event_id?.start_time || 'Scheduled Event'}
+                    {t.event_id?.location || 'Pi Network'} • {formatEventTime(t.event_id?.start_time)}
                   </p>
 
                   <code className="secret-code">{t.qr_secret}</code>

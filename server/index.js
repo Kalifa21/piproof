@@ -91,12 +91,13 @@ const ticketSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
-// Blocks two passes for the same Pioneer on the same event at the database level
 ticketSchema.index({ event_id: 1, attendee_uid: 1 }, { unique: true });
-
 const Ticket = mongoose.model('Ticket', ticketSchema);
 
-// 4. Helper to generate a clean shareable slug
+// 4. Helpers & Lightweight Signed Session Token (Zero Extra Packages)
+const TOKEN_SECRET =
+  process.env.AUTH_SECRET || process.env.PI_API_KEY || 'piproof-fallback-secret-change-me';
+
 function makeSlug(title) {
   const base = (title || 'event')
     .toLowerCase()
@@ -106,9 +107,55 @@ function makeSlug(title) {
   return `${base || 'event'}-${suffix}`;
 }
 
+function signToken(user) {
+  const payload = Buffer.from(
+    JSON.stringify({
+      pi_uid: user.pi_uid,
+      username: user.username,
+      exp: Date.now() + 7 * 24 * 60 * 60 * 1000 // 7 days
+    })
+  ).toString('base64url');
+  const sig = crypto.createHmac('sha256', TOKEN_SECRET).update(payload).digest('base64url');
+  return `${payload}.${sig}`;
+}
+
+function verifyToken(token) {
+  if (!token || !token.includes('.')) return null;
+  const [payload, sig] = token.split('.');
+  const expected = crypto.createHmac('sha256', TOKEN_SECRET).update(payload).digest('base64url');
+  if (sig.length !== expected.length) return null;
+  if (!crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) return null;
+  const data = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
+  if (!data.exp || Date.now() > data.exp) return null;
+  return data;
+}
+
+function requireAuth(req, res, next) {
+  const header = req.headers.authorization || '';
+  const token = header.startsWith('Bearer ') ? header.slice(7) : null;
+  const decoded = verifyToken(token);
+  if (!decoded) {
+    return res.status(401).json({
+      success: false,
+      error: 'Session expired or missing. Please sign in with Pi again.'
+    });
+  }
+  req.authUser = decoded;
+  next();
+}
+
 // 5. Routes
 
-// Verify Pi accessToken & upsert user
+// Health check route (great for UptimeRobot & Render root URL)
+app.get('/', (req, res) => {
+  res.json({
+    status: 'ok',
+    service: 'PiProof API',
+    timestamp: new Date().toISOString()
+  });
+});
+
+// Verify Pi accessToken, upsert user & issue signed session token
 app.post('/api/auth/verify', async (req, res) => {
   try {
     const { accessToken } = req.body;
@@ -127,7 +174,8 @@ app.post('/api/auth/verify', async (req, res) => {
       { upsert: true, new: true }
     );
 
-    res.json({ success: true, user });
+    const token = signToken(user);
+    res.json({ success: true, user, token });
   } catch (err) {
     res.status(401).json({
       success: false,
@@ -136,7 +184,7 @@ app.post('/api/auth/verify', async (req, res) => {
   }
 });
 
-// List events
+// List events (public)
 app.get('/api/events', async (req, res) => {
   try {
     const events = await Event.find().sort({ createdAt: -1 });
@@ -146,12 +194,10 @@ app.get('/api/events', async (req, res) => {
   }
 });
 
-// Create event
-app.post('/api/events', async (req, res) => {
+// Create event (authenticated)
+app.post('/api/events', requireAuth, async (req, res) => {
   try {
     const {
-      host_uid,
-      host_username,
       title,
       description,
       location,
@@ -161,13 +207,13 @@ app.post('/api/events', async (req, res) => {
       max_capacity
     } = req.body;
 
-    if (!host_uid || !host_username || !title || !max_capacity) {
+    if (!title || !max_capacity) {
       return res.status(400).json({ success: false, error: 'Missing required event fields.' });
     }
 
     const event = await Event.create({
-      host_uid,
-      host_username,
+      host_uid: req.authUser.pi_uid,
+      host_username: req.authUser.username,
       title,
       slug: makeSlug(title),
       description: description || '',
@@ -325,10 +371,10 @@ app.get('/api/tickets/my/:piUid', async (req, res) => {
   }
 });
 
-// Check in a pass at the door (verifies host ownership when host_uid is provided)
-app.post('/api/tickets/checkin', async (req, res) => {
+// Check in a pass at the door (authenticated host only)
+app.post('/api/tickets/checkin', requireAuth, async (req, res) => {
   try {
-    const { qr_secret, host_uid } = req.body;
+    const { qr_secret } = req.body;
     if (!qr_secret) {
       return res.status(400).json({ success: false, error: 'Pass code is required.' });
     }
@@ -339,7 +385,7 @@ app.post('/api/tickets/checkin', async (req, res) => {
     }
 
     const event = await Event.findById(ticket.event_id);
-    if (host_uid && event && event.host_uid !== host_uid) {
+    if (event && event.host_uid !== req.authUser.pi_uid) {
       return res.status(403).json({
         success: false,
         error: 'Only the event host can check guests in for this event.'
@@ -371,17 +417,16 @@ app.post('/api/tickets/checkin', async (req, res) => {
   }
 });
 
-// Host attendee roster & deposit/no-show tracking
-app.get('/api/events/:eventId/attendees', async (req, res) => {
+// Host attendee roster & deposit/no-show tracking (authenticated host only)
+app.get('/api/events/:eventId/attendees', requireAuth, async (req, res) => {
   try {
     const { eventId } = req.params;
-    const { host_uid } = req.query;
 
     const event = await Event.findById(eventId);
     if (!event) {
       return res.status(404).json({ success: false, error: 'Event not found' });
     }
-    if (!host_uid || event.host_uid !== host_uid) {
+    if (event.host_uid !== req.authUser.pi_uid) {
       return res.status(403).json({
         success: false,
         error: 'Only the event host can view the attendee roster.'
@@ -418,22 +463,17 @@ app.get('/api/events/:eventId/attendees', async (req, res) => {
   }
 });
 
-// Delete an event and its tickets (host only)
-app.delete('/api/events/:eventId', async (req, res) => {
+// Delete an event and its tickets (authenticated host only)
+app.delete('/api/events/:eventId', requireAuth, async (req, res) => {
   try {
     const { eventId } = req.params;
-    const { host_uid } = req.body;
-
-    if (!host_uid) {
-      return res.status(400).json({ success: false, error: 'Missing host_uid.' });
-    }
 
     const event = await Event.findById(eventId);
     if (!event) {
       return res.status(404).json({ success: false, error: 'Event not found.' });
     }
 
-    if (event.host_uid !== host_uid) {
+    if (event.host_uid !== req.authUser.pi_uid) {
       return res.status(403).json({
         success: false,
         error: 'Only the event host can delete this event.'
@@ -449,22 +489,18 @@ app.delete('/api/events/:eventId', async (req, res) => {
   }
 });
 
-// Edit an existing event (host only)
-app.put('/api/events/:eventId', async (req, res) => {
+// Edit an existing event (authenticated host only)
+app.put('/api/events/:eventId', requireAuth, async (req, res) => {
   try {
     const { eventId } = req.params;
-    const { host_uid, title, description, location, start_time, max_capacity } = req.body;
-
-    if (!host_uid) {
-      return res.status(400).json({ success: false, error: 'Missing host_uid.' });
-    }
+    const { title, description, location, start_time, max_capacity } = req.body;
 
     const event = await Event.findById(eventId);
     if (!event) {
       return res.status(404).json({ success: false, error: 'Event not found.' });
     }
 
-    if (event.host_uid !== host_uid) {
+    if (event.host_uid !== req.authUser.pi_uid) {
       return res.status(403).json({
         success: false,
         error: 'Only the event host can edit this event.'
@@ -492,12 +528,12 @@ app.put('/api/events/:eventId', async (req, res) => {
   }
 });
 
-// Manual check-in from Host Roster by ticket ID (host only)
-app.post('/api/tickets/checkin-manual', async (req, res) => {
+// Manual check-in from Host Roster by ticket ID (authenticated host only)
+app.post('/api/tickets/checkin-manual', requireAuth, async (req, res) => {
   try {
-    const { ticket_id, host_uid } = req.body;
-    if (!ticket_id || !host_uid) {
-      return res.status(400).json({ success: false, error: 'Missing ticket_id or host_uid.' });
+    const { ticket_id } = req.body;
+    if (!ticket_id) {
+      return res.status(400).json({ success: false, error: 'Missing ticket_id.' });
     }
 
     const ticket = await Ticket.findById(ticket_id);
@@ -506,7 +542,7 @@ app.post('/api/tickets/checkin-manual', async (req, res) => {
     }
 
     const event = await Event.findById(ticket.event_id);
-    if (!event || event.host_uid !== host_uid) {
+    if (!event || event.host_uid !== req.authUser.pi_uid) {
       return res.status(403).json({
         success: false,
         error: 'Only the event host can check in guests for this event.'
