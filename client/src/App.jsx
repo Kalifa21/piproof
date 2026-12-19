@@ -65,6 +65,38 @@ async function compressAndUploadCover(file, onStatus) {
   return data.secure_url;
 }
 
+const saveOrShareFile = async (blob, filename, title) => {
+  const file = new File([blob], filename, { type: blob.type || 'application/octet-stream' });
+
+  if (navigator.canShare && navigator.canShare({ files: [file] })) {
+    try {
+      await navigator.share({ files: [file], title });
+      return 'shared';
+    } catch (err) {
+      if (err?.name === 'AbortError') return 'cancelled';
+    }
+  }
+
+  const url = URL.createObjectURL(blob);
+  const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent);
+
+  if (isIOS) {
+    window.open(url, '_blank', 'noopener,noreferrer');
+    setTimeout(() => URL.revokeObjectURL(url), 15000);
+    return 'opened';
+  }
+
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  link.rel = 'noopener';
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
+  return 'downloaded';
+};
+
 const formatEventTime = (val) => {
   if (!val) return 'TBA';
   const d = new Date(val);
@@ -231,6 +263,8 @@ export default function App() {
     const params = new URLSearchParams(window.location.search);
     const slug = params.get('event');
     if (slug) setFocusedSlug(slug);
+    // Warm up Render API to reduce cold-start delay during Pi login
+    fetch(API_URL.replace(/\/api\/?$/, '/'), { method: 'GET' }).catch(() => {});
     loadEvents();
 
     const interceptorId = axios.interceptors.response.use(
@@ -304,9 +338,18 @@ export default function App() {
     try {
       showToast('Waking up Pi authentication...', 'info');
       const auth = await window.Pi.authenticate(['username', 'payments'], onIncompletePaymentFound);
-      const res = await axios.post(`${API_URL}/auth/verify`, {
-        accessToken: auth.accessToken
-      });
+      const verifyPayload = { accessToken: auth.accessToken };
+      let res;
+      try {
+        res = await axios.post(`${API_URL}/auth/verify`, verifyPayload, { timeout: 20000 });
+      } catch (firstErr) {
+        if (!firstErr.response) {
+          await new Promise((r) => setTimeout(r, 1500));
+          res = await axios.post(`${API_URL}/auth/verify`, verifyPayload, { timeout: 25000 });
+        } else {
+          throw firstErr;
+        }
+      }
       if (res.data.success) {
         if (res.data.token) {
           axios.defaults.headers.common['Authorization'] = `Bearer ${res.data.token}`;
@@ -317,7 +360,8 @@ export default function App() {
     } catch (err) {
       delete axios.defaults.headers.common['Authorization'];
       setUser(null);
-      showToast(`Couldn't complete Pi sign-in: ${err.message}`, 'error');
+      const msg = err.response?.data?.error || err.message || 'Network error';
+      showToast(`Couldn't complete Pi sign-in: ${msg}`, 'error');
     }
   };
 
@@ -573,7 +617,7 @@ export default function App() {
     await submitCheckinCode(qrInput);
   };
 
-  const exportRosterCsv = () => {
+  const exportRosterCsv = async () => {
     if (!rosterData || !rosterData.attendees?.length) {
       showToast('No attendees to export yet.', 'info');
       return;
@@ -591,14 +635,21 @@ export default function App() {
       .join('\n');
 
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
     const safeName = (rosterData.event?.title || 'event').toLowerCase().replace(/[^a-z0-9]+/g, '-');
-    link.href = url;
-    link.download = `piproof-roster-${safeName}.csv`;
-    link.click();
-    URL.revokeObjectURL(url);
-    showToast(`Exported CSV roster for "${rosterData.event?.title}"!`, 'success');
+    const filename = `piproof-roster-${safeName}.csv`;
+    const mode = await saveOrShareFile(
+      blob,
+      filename,
+      `PiProof Roster — ${rosterData.event?.title || 'Event'}`
+    );
+
+    if (mode === 'cancelled') return;
+    showToast(
+      mode === 'shared'
+        ? `Shared CSV roster for "${rosterData.event?.title}"!`
+        : `Exported CSV roster for "${rosterData.event?.title}"!`,
+      'success'
+    );
   };
 
   const fallbackCopy = (url) => {
@@ -762,14 +813,26 @@ export default function App() {
         ctx.font = 'bold 16px monospace';
         ctx.fillText('SCAN AT GATE', 718, 332);
 
-        URL.revokeObjectURL(url);
-
-        const link = document.createElement('a');
-        const safeName = eventTitle.toLowerCase().replace(/[^a-z0-9]+/g, '-');
-        link.download = `piproof-pass-${safeName || 'ticket'}.png`;
-        link.href = canvas.toDataURL('image/png');
-        link.click();
-        showToast(`Downloaded pass image for "${eventTitle}"!`, 'success');
+        canvas.toBlob(async (blob) => {
+          URL.revokeObjectURL(url);
+          if (!blob) {
+            showToast('Could not build PNG image.', 'error');
+            return;
+          }
+          const safeName = eventTitle.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+          const mode = await saveOrShareFile(
+            blob,
+            `piproof-pass-${safeName || 'ticket'}.png`,
+            `PiProof Pass — ${eventTitle}`
+          );
+          if (mode === 'cancelled') return;
+          showToast(
+            mode === 'shared'
+              ? `Shared pass image for "${eventTitle}"!`
+              : `Pass image ready for "${eventTitle}"!`,
+            'success'
+          );
+        }, 'image/png');
       };
       qrImg.src = url;
     };
@@ -1073,7 +1136,7 @@ export default function App() {
         {user ? (
           <div className="user-chip">
             <div style={{ fontWeight: 700 }}>@{user.username}</div>
-            <div style={{ fontSize: '0.72rem', color: '#DDD6FE', fontFamily: 'JetBrains Mono, monospace' }}>
+            <div className="user-chip-meta">
               VERIFIED • {user.pi_uid.slice(0, 10)}...
             </div>
           </div>
