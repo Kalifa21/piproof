@@ -449,6 +449,95 @@ app.delete('/api/events/:eventId', async (req, res) => {
   }
 });
 
+// Edit an existing event (host only)
+app.put('/api/events/:eventId', async (req, res) => {
+  try {
+    const { eventId } = req.params;
+    const { host_uid, title, description, location, start_time, max_capacity } = req.body;
+
+    if (!host_uid) {
+      return res.status(400).json({ success: false, error: 'Missing host_uid.' });
+    }
+
+    const event = await Event.findById(eventId);
+    if (!event) {
+      return res.status(404).json({ success: false, error: 'Event not found.' });
+    }
+
+    if (event.host_uid !== host_uid) {
+      return res.status(403).json({
+        success: false,
+        error: 'Only the event host can edit this event.'
+      });
+    }
+
+    const newCapacity = max_capacity !== undefined ? Number(max_capacity) : event.max_capacity;
+    if (newCapacity < event.tickets_claimed) {
+      return res.status(400).json({
+        success: false,
+        error: `Capacity cannot be lower than already claimed passes (${event.tickets_claimed}).`
+      });
+    }
+
+    event.title = title?.trim() || event.title;
+    event.description = description !== undefined ? description : event.description;
+    event.location = location !== undefined ? location : event.location;
+    event.start_time = start_time !== undefined ? start_time : event.start_time;
+    event.max_capacity = newCapacity;
+
+    await event.save();
+    res.json({ success: true, event });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// Manual check-in from Host Roster by ticket ID (host only)
+app.post('/api/tickets/checkin-manual', async (req, res) => {
+  try {
+    const { ticket_id, host_uid } = req.body;
+    if (!ticket_id || !host_uid) {
+      return res.status(400).json({ success: false, error: 'Missing ticket_id or host_uid.' });
+    }
+
+    const ticket = await Ticket.findById(ticket_id);
+    if (!ticket) {
+      return res.status(404).json({ success: false, error: 'Ticket not found.' });
+    }
+
+    const event = await Event.findById(ticket.event_id);
+    if (!event || event.host_uid !== host_uid) {
+      return res.status(403).json({
+        success: false,
+        error: 'Only the event host can check in guests for this event.'
+      });
+    }
+
+    if (ticket.status === 'checked_in') {
+      return res.status(400).json({
+        success: false,
+        error: `Pass already used by @${ticket.attendee_username}!`
+      });
+    }
+
+    if (ticket.status !== 'issued') {
+      return res.status(400).json({ success: false, error: 'Pass is not active yet.' });
+    }
+
+    ticket.status = 'checked_in';
+    ticket.checked_in_at = new Date();
+    await ticket.save();
+
+    res.json({
+      success: true,
+      attendee: ticket.attendee_username,
+      ticket_type: event.ticket_type || 'free'
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
 app.listen(PORT, () => {
   console.log(`PiProof Server running on port ${PORT}`);
 });

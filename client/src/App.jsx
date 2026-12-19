@@ -34,11 +34,21 @@ export default function App() {
   const [fullscreenPass, setFullscreenPass] = useState(null);
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [deleting, setDeleting] = useState(false);
+  const [editTarget, setEditTarget] = useState(null);
+  const [editForm, setEditForm] = useState({
+    title: '',
+    description: '',
+    location: '',
+    start_time: '',
+    max_capacity: 50
+  });
+  const [savingEdit, setSavingEdit] = useState(false);
 
   // Host Dashboard roster state
   const [selectedHostEventId, setSelectedHostEventId] = useState(null);
   const [rosterData, setRosterData] = useState(null);
   const [loadingRoster, setLoadingRoster] = useState(false);
+  const [rosterSearch, setRosterSearch] = useState('');
 
   // Door check-in & camera scanner state
   const [qrInput, setQrInput] = useState('');
@@ -148,7 +158,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (fullscreenPass || deleteTarget) {
+    if (fullscreenPass || deleteTarget || editTarget) {
       document.body.style.overflow = 'hidden';
       if (cameraActive) stopCamera();
     } else {
@@ -157,7 +167,7 @@ export default function App() {
     return () => {
       document.body.style.overflow = '';
     };
-  }, [fullscreenPass, deleteTarget, cameraActive]);
+  }, [fullscreenPass, deleteTarget, editTarget, cameraActive]);
 
   useEffect(() => {
     if (activeTab !== 'checkin' && cameraActive) {
@@ -245,6 +255,62 @@ export default function App() {
       showToast(err.response?.data?.error || 'Could not delete event.', 'error');
     } finally {
       setDeleting(false);
+    }
+  };
+
+  const openEditModal = (ev) => {
+    setEditTarget(ev);
+    setEditForm({
+      title: ev.title || '',
+      description: ev.description || '',
+      location: ev.location || '',
+      start_time: ev.start_time || '',
+      max_capacity: ev.max_capacity || 50
+    });
+  };
+
+  const handleSaveEdit = async (e) => {
+    e.preventDefault();
+    if (!editTarget || !user) return;
+    setSavingEdit(true);
+    try {
+      const res = await axios.put(`${API_URL}/events/${editTarget._id}`, {
+        host_uid: user.pi_uid,
+        title: editForm.title,
+        description: editForm.description,
+        location: editForm.location,
+        start_time: editForm.start_time,
+        max_capacity: Number(editForm.max_capacity)
+      });
+      if (res.data.success) {
+        showToast(`Updated "${res.data.event.title}"!`, 'success');
+        setEditTarget(null);
+        loadEvents();
+        if (selectedHostEventId === editTarget._id) {
+          loadHostRoster(editTarget._id);
+        }
+      }
+    } catch (err) {
+      showToast(err.response?.data?.error || 'Could not update event.', 'error');
+    } finally {
+      setSavingEdit(false);
+    }
+  };
+
+  const handleManualCheckin = async (ticketId) => {
+    if (!user) return;
+    try {
+      const res = await axios.post(`${API_URL}/tickets/checkin-manual`, {
+        ticket_id: ticketId,
+        host_uid: user.pi_uid
+      });
+      if (res.data.success) {
+        showToast(`Checked in @${res.data.attendee}!`, 'success');
+        if (selectedHostEventId) loadHostRoster(selectedHostEventId);
+        loadMyTickets(user.pi_uid);
+      }
+    } catch (err) {
+      showToast(err.response?.data?.error || 'Manual check-in failed.', 'error');
     }
   };
 
@@ -423,7 +489,7 @@ export default function App() {
       tempInput.select();
       document.execCommand('copy');
       document.body.removeChild(tempInput);
-      showToast(`Invite link copied!`, 'success');
+      showToast('Invite link copied!', 'success');
     } catch {
       showToast(`Copy this invite link: ${url}`, 'info');
     }
@@ -438,7 +504,7 @@ export default function App() {
     if (navigator.clipboard && window.isSecureContext) {
       navigator.clipboard
         .writeText(url)
-        .then(() => showToast(`Invite link copied!`, 'success'))
+        .then(() => showToast('Invite link copied!', 'success'))
         .catch(() => fallbackCopy(url));
     } else {
       fallbackCopy(url);
@@ -647,6 +713,75 @@ export default function App() {
                 {deleting ? 'Deleting...' : 'Yes, Delete'}
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Edit Event Modal */}
+      {editTarget && (
+        <div className="modal-backdrop" onClick={() => !savingEdit && setEditTarget(null)}>
+          <div className="modal-pass-card" style={{ textAlign: 'left', maxWidth: 460 }} onClick={(e) => e.stopPropagation()}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+              <span className="tag tag-purple">EDIT EVENT</span>
+              <button onClick={() => setEditTarget(null)} className="btn btn-sm">×</button>
+            </div>
+            <form onSubmit={handleSaveEdit} style={{ display: 'grid', gap: 10 }}>
+              <div className="field">
+                <label>Title</label>
+                <input
+                  className="input"
+                  value={editForm.title}
+                  onChange={(e) => setEditForm({ ...editForm, title: e.target.value })}
+                  required
+                />
+              </div>
+              <div className="field">
+                <label>Description</label>
+                <textarea
+                  className="input"
+                  rows={2}
+                  value={editForm.description}
+                  onChange={(e) => setEditForm({ ...editForm, description: e.target.value })}
+                />
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                <div className="field">
+                  <label>Location</label>
+                  <input
+                    className="input"
+                    value={editForm.location}
+                    onChange={(e) => setEditForm({ ...editForm, location: e.target.value })}
+                  />
+                </div>
+                <div className="field">
+                  <label>When</label>
+                  <input
+                    className="input"
+                    value={editForm.start_time}
+                    onChange={(e) => setEditForm({ ...editForm, start_time: e.target.value })}
+                  />
+                </div>
+              </div>
+              <div className="field">
+                <label>Max Capacity (min {editTarget.tickets_claimed})</label>
+                <input
+                  className="input"
+                  type="number"
+                  min={Math.max(1, editTarget.tickets_claimed)}
+                  value={editForm.max_capacity}
+                  onChange={(e) => setEditForm({ ...editForm, max_capacity: e.target.value })}
+                  required
+                />
+              </div>
+              <div style={{ display: 'flex', gap: 10, marginTop: 6 }}>
+                <button type="button" onClick={() => setEditTarget(null)} className="btn" style={{ flex: 1 }}>
+                  Cancel
+                </button>
+                <button type="submit" disabled={savingEdit} className="btn btn-purple" style={{ flex: 1 }}>
+                  {savingEdit ? 'Saving...' : 'Save Changes'}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}
@@ -909,12 +1044,20 @@ export default function App() {
                         Share Invite
                       </button>
                       {isHost && (
-                        <button
-                          onClick={() => setDeleteTarget(ev)}
-                          className="btn btn-sm btn-danger"
-                        >
-                          Delete
-                        </button>
+                        <>
+                          <button
+                            onClick={() => openEditModal(ev)}
+                            className="btn btn-sm"
+                          >
+                            Edit
+                          </button>
+                          <button
+                            onClick={() => setDeleteTarget(ev)}
+                            className="btn btn-sm btn-danger"
+                          >
+                            Delete
+                          </button>
+                        </>
                       )}
                     </div>
                   </div>
@@ -1218,34 +1361,60 @@ export default function App() {
                     {rosterData.attendees.length === 0 ? (
                       <p className="event-desc" style={{ marginTop: 14 }}>No passes claimed yet for this event.</p>
                     ) : (
-                      <div className="roster-list">
-                        {rosterData.attendees.map((a) => {
-                          const isDeposit = rosterData.event?.ticket_type === 'deposit';
-                          const checkedIn = a.status === 'checked_in';
-                          return (
-                            <div key={a._id} className="roster-row">
-                              <div>
-                                <strong>@{a.attendee_username}</strong>
-                                {a.checked_in_at && (
-                                  <div style={{ fontSize: '0.74rem', color: '#475569' }}>
-                                    Scanned: {new Date(a.checked_in_at).toLocaleString()}
+                      <>
+                        <input
+                          className="input"
+                          style={{ marginTop: 12 }}
+                          placeholder="Search roster by @username or UID..."
+                          value={rosterSearch}
+                          onChange={(e) => setRosterSearch(e.target.value)}
+                        />
+                        <div className="roster-list">
+                          {rosterData.attendees
+                            .filter((a) => {
+                              if (!rosterSearch.trim()) return true;
+                              const q = rosterSearch.toLowerCase();
+                              return (
+                                a.attendee_username?.toLowerCase().includes(q) ||
+                                a.attendee_uid?.toLowerCase().includes(q)
+                              );
+                            })
+                            .map((a) => {
+                              const isDeposit = rosterData.event?.ticket_type === 'deposit';
+                              const checkedIn = a.status === 'checked_in';
+                              return (
+                                <div key={a._id} className="roster-row">
+                                  <div>
+                                    <strong>@{a.attendee_username}</strong>
+                                    {a.checked_in_at && (
+                                      <div style={{ fontSize: '0.74rem', color: '#475569' }}>
+                                        Scanned: {new Date(a.checked_in_at).toLocaleString()}
+                                      </div>
+                                    )}
                                   </div>
-                                )}
-                              </div>
-                              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                                <span className={`tag ${checkedIn ? 'tag-gold' : 'tag-purple'}`}>
-                                  {checkedIn ? 'CHECKED IN' : 'NOT SCANNED'}
-                                </span>
-                                {isDeposit && (
-                                  <span className={`tag ${checkedIn ? 'tag-dark' : 'tag-hot'}`}>
-                                    {checkedIn ? 'REFUND ELIGIBLE' : 'DEPOSIT HELD / NO-SHOW'}
-                                  </span>
-                                )}
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
+                                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+                                    <span className={`tag ${checkedIn ? 'tag-gold' : 'tag-purple'}`}>
+                                      {checkedIn ? 'CHECKED IN' : 'NOT SCANNED'}
+                                    </span>
+                                    {isDeposit && (
+                                      <span className={`tag ${checkedIn ? 'tag-dark' : 'tag-hot'}`}>
+                                        {checkedIn ? 'REFUND ELIGIBLE' : 'DEPOSIT HELD / NO-SHOW'}
+                                      </span>
+                                    )}
+                                    {!checkedIn && (
+                                      <button
+                                        onClick={() => handleManualCheckin(a._id)}
+                                        className="btn btn-sm btn-gold"
+                                      >
+                                        Check In
+                                      </button>
+                                    )}
+                                  </div>
+                                </div>
+                              );
+                            })}
+                        </div>
+                      </>
                     )}
                   </div>
                 ) : (
