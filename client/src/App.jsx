@@ -6,8 +6,65 @@ import { Html5Qrcode } from 'html5-qrcode';
 const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000/api';
 const SCANNER_ELEMENT_ID = 'piproof-qr-reader';
 const IS_SANDBOX = import.meta.env.VITE_PI_SANDBOX !== 'false';
+const CLOUD_NAME = import.meta.env.VITE_CLOUDINARY_CLOUD_NAME || '';
+const CLOUD_PRESET = import.meta.env.VITE_CLOUDINARY_UPLOAD_PRESET || '';
 
-// Date helpers for datetime-local inputs & legacy strings
+const COVER_PRESETS = [
+  { id: 'preset:purple', label: 'Pi Violet', cls: 'cover-preset-purple' },
+  { id: 'preset:gold', label: 'Gold Rush', cls: 'cover-preset-gold' },
+  { id: 'preset:dark', label: 'Obsidian', cls: 'cover-preset-dark' },
+  { id: 'preset:grid', label: 'Draft Grid', cls: 'cover-preset-grid' }
+];
+
+const isPresetCover = (val) => typeof val === 'string' && val.startsWith('preset:');
+const presetClass = (val) => {
+  const found = COVER_PRESETS.find((p) => p.id === val);
+  return found ? found.cls : 'cover-preset-purple';
+};
+
+async function compressAndUploadCover(file, onStatus) {
+  if (!file.type.startsWith('image/')) {
+    throw new Error('Pick an image file (JPG, PNG, or WebP).');
+  }
+  if (!CLOUD_NAME || !CLOUD_PRESET) {
+    throw new Error('Cloudinary upload is not configured; choose a preset or paste an HTTPS URL.');
+  }
+
+  onStatus?.('Compressing photo...');
+  const bitmap = await createImageBitmap(file);
+  const maxW = 1200;
+  const scale = Math.min(1, maxW / bitmap.width);
+  const w = Math.max(1, Math.round(bitmap.width * scale));
+  const h = Math.max(1, Math.round(bitmap.height * scale));
+
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  ctx.drawImage(bitmap, 0, 0, w, h);
+  bitmap.close?.();
+
+  const blob = await new Promise((resolve) =>
+    canvas.toBlob(resolve, 'image/jpeg', 0.78)
+  );
+  if (!blob) throw new Error('Could not compress image.');
+
+  onStatus?.('Uploading cover...');
+  const form = new FormData();
+  form.append('file', blob, 'event-cover.jpg');
+  form.append('upload_preset', CLOUD_PRESET);
+
+  const res = await fetch(`https://api.cloudinary.com/v1_1/${CLOUD_NAME}/image/upload`, {
+    method: 'POST',
+    body: form
+  });
+  const data = await res.json();
+  if (!res.ok || !data.secure_url) {
+    throw new Error(data.error?.message || 'Upload failed.');
+  }
+  return data.secure_url;
+}
+
 const formatEventTime = (val) => {
   if (!val) return 'TBA';
   const d = new Date(val);
@@ -55,9 +112,11 @@ export default function App() {
   const [description, setDescription] = useState('');
   const [location, setLocation] = useState('');
   const [startTime, setStartTime] = useState('');
+  const [bannerUrl, setBannerUrl] = useState('preset:purple');
   const [ticketType, setTicketType] = useState('free');
   const [pricePi, setPricePi] = useState(1);
   const [maxCapacity, setMaxCapacity] = useState(50);
+  const [uploadingCover, setUploadingCover] = useState(false);
 
   // Modals
   const [fullscreenPass, setFullscreenPass] = useState(null);
@@ -69,6 +128,7 @@ export default function App() {
     description: '',
     location: '',
     start_time: '',
+    banner_url: 'preset:purple',
     max_capacity: 50
   });
   const [savingEdit, setSavingEdit] = useState(false);
@@ -272,6 +332,7 @@ export default function App() {
         description,
         location,
         start_time: startTime,
+        banner_url: bannerUrl,
         ticket_type: ticketType,
         price_pi: ticketType === 'free' ? 0 : Number(pricePi),
         max_capacity: Number(maxCapacity)
@@ -281,6 +342,7 @@ export default function App() {
         setDescription('');
         setLocation('');
         setStartTime('');
+        setBannerUrl('preset:purple');
         showToast(`"${res.data.event.title}" is live! Grab your spot or share the invite link.`, 'success');
         setActiveTab('events');
         loadEvents();
@@ -321,6 +383,7 @@ export default function App() {
       description: ev.description || '',
       location: ev.location || '',
       start_time: toDatetimeLocalValue(ev.start_time),
+      banner_url: ev.banner_url || 'preset:purple',
       max_capacity: ev.max_capacity || 50
     });
   };
@@ -336,6 +399,7 @@ export default function App() {
         description: editForm.description,
         location: editForm.location,
         start_time: editForm.start_time,
+        banner_url: editForm.banner_url,
         max_capacity: Number(editForm.max_capacity)
       });
       if (res.data.success) {
@@ -590,106 +654,191 @@ export default function App() {
     const svgBlob = new Blob([svgString], { type: 'image/svg+xml;charset=utf-8' });
     const url = URL.createObjectURL(svgBlob);
 
-    const qrImg = new Image();
-    qrImg.onload = () => {
-      const canvas = document.createElement('canvas');
-      canvas.width = 960;
-      canvas.height = 460;
-      const ctx = canvas.getContext('2d');
+    const renderCanvas = (bannerImg = null) => {
+      const qrImg = new Image();
+      qrImg.onload = () => {
+        const canvas = document.createElement('canvas');
+        canvas.width = 960;
+        canvas.height = 460;
+        const ctx = canvas.getContext('2d');
 
-      ctx.fillStyle = '#EDE9FE';
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.fillStyle = '#EDE9FE';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-      ctx.fillStyle = '#0B0E14';
-      ctx.fillRect(36, 36, 900, 400);
+        ctx.fillStyle = '#0B0E14';
+        ctx.fillRect(36, 36, 900, 400);
 
-      ctx.fillStyle = '#FFFFFF';
-      ctx.fillRect(24, 24, 900, 400);
-      ctx.lineWidth = 6;
-      ctx.strokeStyle = '#0B0E14';
-      ctx.strokeRect(24, 24, 900, 400);
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(24, 24, 900, 400);
 
-      ctx.fillStyle = '#6D28D9';
-      ctx.fillRect(27, 27, 22, 394);
+        // Blended top cover strip inside pass stub
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(27, 27, 894, 72);
+        ctx.clip();
+        if (bannerImg) {
+          ctx.globalAlpha = 0.2;
+          ctx.filter = 'grayscale(100%) contrast(1.25)';
+          ctx.drawImage(bannerImg, 27, -20, 894, 170);
+          ctx.filter = 'none';
+        } else {
+          const grad = ctx.createLinearGradient(27, 27, 921, 99);
+          grad.addColorStop(0, '#EDE9FE');
+          grad.addColorStop(1, '#FEF3C7');
+          ctx.fillStyle = grad;
+          ctx.fillRect(27, 27, 894, 72);
+        }
+        ctx.restore();
 
-      ctx.fillStyle = '#6D28D9';
-      ctx.fillRect(72, 54, 178, 36);
-      ctx.fillStyle = '#FFFFFF';
-      ctx.font = 'bold 18px monospace';
-      ctx.fillText('π PIPROOF PASS', 86, 78);
+        ctx.lineWidth = 6;
+        ctx.strokeStyle = '#0B0E14';
+        ctx.strokeRect(24, 24, 900, 400);
 
-      ctx.fillStyle = '#F59E0B';
-      ctx.fillRect(266, 54, 180, 36);
-      ctx.strokeStyle = '#0B0E14';
-      ctx.lineWidth = 3;
-      ctx.strokeRect(266, 54, 180, 36);
-      ctx.fillStyle = '#0B0E14';
-      ctx.fillText(ticket.status === 'checked_in' ? 'USED AT DOOR' : 'VERIFIED ENTRY', 280, 78);
+        ctx.fillStyle = '#6D28D9';
+        ctx.fillRect(27, 27, 22, 394);
 
-      const eventTitle = ticket.event_id?.title || 'PiProof Verified Event';
-      ctx.fillStyle = '#0B0E14';
-      ctx.font = 'bold 38px sans-serif';
-      ctx.fillText(eventTitle.slice(0, 28), 72, 146);
+        ctx.fillStyle = '#6D28D9';
+        ctx.fillRect(72, 54, 178, 36);
+        ctx.fillStyle = '#FFFFFF';
+        ctx.font = 'bold 18px monospace';
+        ctx.fillText('π PIPROOF PASS', 86, 78);
 
-      ctx.fillStyle = '#334155';
-      ctx.font = 'bold 22px monospace';
-      ctx.fillText(`PIONEER: @${ticket.attendee_username}`, 72, 194);
+        ctx.fillStyle = '#F59E0B';
+        ctx.fillRect(266, 54, 180, 36);
+        ctx.strokeStyle = '#0B0E14';
+        ctx.lineWidth = 3;
+        ctx.strokeRect(266, 54, 180, 36);
+        ctx.fillStyle = '#0B0E14';
+        ctx.fillText(ticket.status === 'checked_in' ? 'USED AT DOOR' : 'VERIFIED ENTRY', 280, 78);
 
-      const loc = ticket.event_id?.location || 'Pi Network';
-      const when = formatEventTime(ticket.event_id?.start_time);
-      ctx.font = '19px sans-serif';
-      ctx.fillText(`${loc}  •  ${when}`.slice(0, 46), 72, 234);
+        const eventTitle = ticket.event_id?.title || 'PiProof Verified Event';
+        ctx.fillStyle = '#0B0E14';
+        ctx.font = 'bold 38px sans-serif';
+        ctx.fillText(eventTitle.slice(0, 28), 72, 146);
 
-      ctx.fillStyle = '#F8FAFC';
-      ctx.fillRect(72, 268, 520, 62);
-      ctx.strokeStyle = '#0B0E14';
-      ctx.lineWidth = 3;
-      ctx.strokeRect(72, 268, 520, 62);
-      ctx.fillStyle = '#6D28D9';
-      ctx.font = 'bold 14px monospace';
-      ctx.fillText('PASS SECRET', 86, 290);
-      ctx.fillStyle = '#0B0E14';
-      ctx.font = 'bold 17px monospace';
-      ctx.fillText(ticket.qr_secret.slice(0, 36), 86, 316);
+        ctx.fillStyle = '#334155';
+        ctx.font = 'bold 22px monospace';
+        ctx.fillText(`PIONEER: @${ticket.attendee_username}`, 72, 194);
 
-      ctx.fillStyle = '#475569';
-      ctx.font = 'bold 15px monospace';
-      ctx.fillText('1 KYC VERIFIED PIONEER = 1 PASS  •  PI NETWORK', 72, 378);
+        const loc = ticket.event_id?.location || 'Pi Network';
+        const when = formatEventTime(ticket.event_id?.start_time);
+        ctx.font = '19px sans-serif';
+        ctx.fillText(`${loc}  •  ${when}`.slice(0, 46), 72, 234);
 
-      ctx.save();
-      ctx.setLineDash([10, 8]);
-      ctx.lineWidth = 4;
-      ctx.strokeStyle = '#0B0E14';
-      ctx.beginPath();
-      ctx.moveTo(632, 34);
-      ctx.lineTo(632, 414);
-      ctx.stroke();
-      ctx.restore();
+        ctx.fillStyle = '#F8FAFC';
+        ctx.fillRect(72, 268, 520, 62);
+        ctx.strokeStyle = '#0B0E14';
+        ctx.lineWidth = 3;
+        ctx.strokeRect(72, 268, 520, 62);
+        ctx.fillStyle = '#6D28D9';
+        ctx.font = 'bold 14px monospace';
+        ctx.fillText('PASS SECRET', 86, 290);
+        ctx.fillStyle = '#0B0E14';
+        ctx.font = 'bold 17px monospace';
+        ctx.fillText(ticket.qr_secret.slice(0, 36), 86, 316);
 
-      ctx.fillStyle = '#FFFFFF';
-      ctx.fillRect(674, 88, 210, 210);
-      ctx.lineWidth = 4;
-      ctx.strokeStyle = '#0B0E14';
-      ctx.strokeRect(674, 88, 210, 210);
-      ctx.drawImage(qrImg, 690, 104, 178, 178);
+        ctx.fillStyle = '#475569';
+        ctx.font = 'bold 15px monospace';
+        ctx.fillText('1 KYC VERIFIED PIONEER = 1 PASS  •  PI NETWORK', 72, 378);
 
-      ctx.fillStyle = '#0B0E14';
-      ctx.font = 'bold 16px monospace';
-      ctx.fillText('SCAN AT GATE', 718, 332);
+        ctx.save();
+        ctx.setLineDash([10, 8]);
+        ctx.lineWidth = 4;
+        ctx.strokeStyle = '#0B0E14';
+        ctx.beginPath();
+        ctx.moveTo(632, 34);
+        ctx.lineTo(632, 414);
+        ctx.stroke();
+        ctx.restore();
 
-      URL.revokeObjectURL(url);
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(674, 88, 210, 210);
+        ctx.lineWidth = 4;
+        ctx.strokeStyle = '#0B0E14';
+        ctx.strokeRect(674, 88, 210, 210);
+        ctx.drawImage(qrImg, 690, 104, 178, 178);
 
-      const link = document.createElement('a');
-      const safeName = eventTitle.toLowerCase().replace(/[^a-z0-9]+/g, '-');
-      link.download = `piproof-pass-${safeName || 'ticket'}.png`;
-      link.href = canvas.toDataURL('image/png');
-      link.click();
-      showToast(`Downloaded pass image for "${eventTitle}"!`, 'success');
+        ctx.fillStyle = '#0B0E14';
+        ctx.font = 'bold 16px monospace';
+        ctx.fillText('SCAN AT GATE', 718, 332);
+
+        URL.revokeObjectURL(url);
+
+        const link = document.createElement('a');
+        const safeName = eventTitle.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+        link.download = `piproof-pass-${safeName || 'ticket'}.png`;
+        link.href = canvas.toDataURL('image/png');
+        link.click();
+        showToast(`Downloaded pass image for "${eventTitle}"!`, 'success');
+      };
+      qrImg.src = url;
     };
-    qrImg.src = url;
+
+    const banner = ticket.event_id?.banner_url;
+    if (banner && !isPresetCover(banner) && /^https:\/\//i.test(banner)) {
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      img.onload = () => renderCanvas(img);
+      img.onerror = () => renderCanvas(null);
+      img.src = banner;
+    } else {
+      renderCanvas(null);
+    }
   };
 
-  // Lookup set for "already claimed" badges on event cards
+  const renderCoverPicker = (value, onChange) => (
+    <div className="field">
+      <label>Event Cover (Presets = 0 DB Bloat)</label>
+      <div className="preset-grid">
+        {COVER_PRESETS.map((p) => (
+          <button
+            key={p.id}
+            type="button"
+            className={`preset-chip ${p.cls} ${value === p.id ? 'active' : ''}`}
+            onClick={() => onChange(p.id)}
+          >
+            {p.label}
+          </button>
+        ))}
+      </div>
+      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 6 }}>
+        <input
+          className="input"
+          style={{ flex: '1 1 200px' }}
+          placeholder="Or paste https:// image URL..."
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+        />
+        {CLOUD_NAME && CLOUD_PRESET && (
+          <label className="btn btn-sm" style={{ display: 'inline-flex', alignItems: 'center' }}>
+            {uploadingCover ? 'Uploading...' : 'Upload Photo'}
+            <input
+              type="file"
+              accept="image/*"
+              hidden
+              disabled={uploadingCover}
+              onChange={async (e) => {
+                const file = e.target.files?.[0];
+                if (!file) return;
+                setUploadingCover(true);
+                try {
+                  const uploadedUrl = await compressAndUploadCover(file, (m) => showToast(m, 'info'));
+                  onChange(uploadedUrl);
+                  showToast('Cover photo attached!', 'success');
+                } catch (err) {
+                  showToast(err.message, 'error');
+                } finally {
+                  setUploadingCover(false);
+                  e.target.value = '';
+                }
+              }}
+            />
+          </label>
+        )}
+      </div>
+    </div>
+  );
+
   const claimedEventIds = new Set(
     myTickets
       .map((t) => (typeof t.event_id === 'string' ? t.event_id : t.event_id?._id))
@@ -776,7 +925,7 @@ export default function App() {
       {/* Edit Event Modal */}
       {editTarget && (
         <div className="modal-backdrop" onClick={() => !savingEdit && setEditTarget(null)}>
-          <div className="modal-pass-card" style={{ textAlign: 'left', maxWidth: 460 }} onClick={(e) => e.stopPropagation()}>
+          <div className="modal-pass-card" style={{ textAlign: 'left', maxWidth: 480 }} onClick={(e) => e.stopPropagation()}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
               <span className="tag tag-purple">EDIT EVENT</span>
               <button onClick={() => setEditTarget(null)} className="btn btn-sm">×</button>
@@ -800,6 +949,9 @@ export default function App() {
                   onChange={(e) => setEditForm({ ...editForm, description: e.target.value })}
                 />
               </div>
+              {renderCoverPicker(editForm.banner_url, (val) =>
+                setEditForm((prev) => ({ ...prev, banner_url: val }))
+              )}
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
                 <div className="field">
                   <label>Location</label>
@@ -852,6 +1004,15 @@ export default function App() {
               <span className={`tag ${fullscreenPass.status === 'checked_in' ? 'tag-gold' : ''}`}>
                 {fullscreenPass.status === 'checked_in' ? 'USED' : 'READY TO SCAN'}
               </span>
+            </div>
+
+            <div className="ticket-art-strip">
+              {fullscreenPass.event_id?.banner_url && !isPresetCover(fullscreenPass.event_id.banner_url) ? (
+                <img src={fullscreenPass.event_id.banner_url} alt="" className="ticket-art-img" />
+              ) : (
+                <div className={`cover-banner-img ${presetClass(fullscreenPass.event_id?.banner_url)}`} style={{ opacity: 0.35 }} />
+              )}
+              <div className="ticket-art-tint" />
             </div>
 
             <h2 style={{ margin: '6px 0 4px', fontSize: '1.35rem' }}>
@@ -923,7 +1084,6 @@ export default function App() {
         )}
       </header>
 
-      {/* Compact Value Prop Strip */}
       <div className="hero-strip">
         1 KYC-Verified Pioneer = 1 Pass • Zero Bots • Instant Pi Settlement
       </div>
@@ -1056,6 +1216,14 @@ export default function App() {
                   key={ev._id}
                   className={`event-card ${ribbonClass} ${isPaidOrDeposit ? 'variant-gold' : ''}`}
                 >
+                  <div className={`cover-banner ${isPresetCover(ev.banner_url) ? presetClass(ev.banner_url) : ''}`}>
+                    {!isPresetCover(ev.banner_url) && ev.banner_url && (
+                      <img src={ev.banner_url} alt={ev.title} className="cover-banner-img" loading="lazy" />
+                    )}
+                    <div className="cover-banner-fade" />
+                    <span className="cover-banner-label">{ev.location || 'Pi Network'}</span>
+                  </div>
+
                   <div className="event-top">
                     <div style={{ flex: 1 }}>
                       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
@@ -1194,6 +1362,8 @@ export default function App() {
               />
             </div>
 
+            {renderCoverPicker(bannerUrl, setBannerUrl)}
+
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
               <div className="field">
                 <label>Where</label>
@@ -1255,7 +1425,7 @@ export default function App() {
               />
             </div>
 
-            <button type="submit" className="btn btn-purple">
+            <button type="submit" className="btn btn-purple" disabled={uploadingCover}>
               Launch Event
             </button>
           </form>
@@ -1280,6 +1450,15 @@ export default function App() {
             myTickets.map((t) => (
               <div key={t._id} className="ticket-pass">
                 <div style={{ flex: '1 1 280px' }}>
+                  <div className="ticket-art-strip">
+                    {t.event_id?.banner_url && !isPresetCover(t.event_id.banner_url) ? (
+                      <img src={t.event_id.banner_url} alt="" className="ticket-art-img" />
+                    ) : (
+                      <div className={`cover-banner-img ${presetClass(t.event_id?.banner_url)}`} style={{ opacity: 0.35 }} />
+                    )}
+                    <div className="ticket-art-tint" />
+                  </div>
+
                   <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 8 }}>
                     <span className={`tag ${t.status === 'checked_in' ? 'tag-gold' : 'tag-purple'}`}>
                       {t.status === 'checked_in' ? 'USED AT DOOR' : 'VALID PASS'}

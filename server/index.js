@@ -60,6 +60,7 @@ const eventSchema = new mongoose.Schema(
     description: { type: String, default: '' },
     location: { type: String, default: '' },
     start_time: { type: String, default: '' },
+    banner_url: { type: String, default: 'preset:purple' },
     ticket_type: {
       type: String,
       enum: ['free', 'paid', 'deposit'],
@@ -98,6 +99,23 @@ const Ticket = mongoose.model('Ticket', ticketSchema);
 const TOKEN_SECRET =
   process.env.AUTH_SECRET || process.env.PI_API_KEY || 'piproof-fallback-secret-change-me';
 
+const ALLOWED_PRESETS = new Set([
+  'preset:purple',
+  'preset:gold',
+  'preset:dark',
+  'preset:grid'
+]);
+
+function sanitizeBannerUrl(val) {
+  if (!val || typeof val !== 'string') return 'preset:purple';
+  const trimmed = val.trim();
+  if (ALLOWED_PRESETS.has(trimmed)) return trimmed;
+  if (/^https:\/\/[^\s"'<>]+$/i.test(trimmed) && trimmed.length <= 2048) {
+    return trimmed;
+  }
+  return 'preset:purple';
+}
+
 function makeSlug(title) {
   const base = (title || 'event')
     .toLowerCase()
@@ -112,7 +130,7 @@ function signToken(user) {
     JSON.stringify({
       pi_uid: user.pi_uid,
       username: user.username,
-      exp: Date.now() + 7 * 24 * 60 * 60 * 1000 // 7 days
+      exp: Date.now() + 7 * 24 * 60 * 60 * 1000
     })
   ).toString('base64url');
   const sig = crypto.createHmac('sha256', TOKEN_SECRET).update(payload).digest('base64url');
@@ -202,6 +220,7 @@ app.post('/api/events', requireAuth, async (req, res) => {
       description,
       location,
       start_time,
+      banner_url,
       ticket_type,
       price_pi,
       max_capacity
@@ -219,6 +238,7 @@ app.post('/api/events', requireAuth, async (req, res) => {
       description: description || '',
       location: location || '',
       start_time: start_time || '',
+      banner_url: sanitizeBannerUrl(banner_url),
       ticket_type: ticket_type || 'free',
       price_pi: ticket_type === 'free' ? 0 : Number(price_pi || 0),
       max_capacity: Number(max_capacity),
@@ -493,7 +513,7 @@ app.delete('/api/events/:eventId', requireAuth, async (req, res) => {
 app.put('/api/events/:eventId', requireAuth, async (req, res) => {
   try {
     const { eventId } = req.params;
-    const { title, description, location, start_time, max_capacity } = req.body;
+    const { title, description, location, start_time, banner_url, max_capacity } = req.body;
 
     const event = await Event.findById(eventId);
     if (!event) {
@@ -519,6 +539,9 @@ app.put('/api/events/:eventId', requireAuth, async (req, res) => {
     event.description = description !== undefined ? description : event.description;
     event.location = location !== undefined ? location : event.location;
     event.start_time = start_time !== undefined ? start_time : event.start_time;
+    if (banner_url !== undefined) {
+      event.banner_url = sanitizeBannerUrl(banner_url);
+    }
     event.max_capacity = newCapacity;
 
     await event.save();
