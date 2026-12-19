@@ -9,7 +9,7 @@ const IS_SANDBOX = import.meta.env.VITE_PI_SANDBOX !== 'false';
 
 export default function App() {
   const [user, setUser] = useState(null);
-  const [statusMsg, setStatusMsg] = useState('Ready — sign in with Pi to claim passes or host an event.');
+  const [toast, setToast] = useState(null);
   const [events, setEvents] = useState([]);
   const [loadingEvents, setLoadingEvents] = useState(true);
   const [myTickets, setMyTickets] = useState([]);
@@ -30,8 +30,10 @@ export default function App() {
   const [pricePi, setPricePi] = useState(1);
   const [maxCapacity, setMaxCapacity] = useState(50);
 
-  // Fullscreen mobile QR pass modal
+  // Modals
   const [fullscreenPass, setFullscreenPass] = useState(null);
+  const [deleteTarget, setDeleteTarget] = useState(null);
+  const [deleting, setDeleting] = useState(false);
 
   // Host Dashboard roster state
   const [selectedHostEventId, setSelectedHostEventId] = useState(null);
@@ -46,6 +48,15 @@ export default function App() {
   const scannerRef = useRef(null);
   const lastScannedRef = useRef({ code: '', at: 0 });
   const piInitDoneRef = useRef(false);
+  const toastTimerRef = useRef(null);
+
+  const showToast = (msg, type = 'info') => {
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    setToast({ msg, type });
+    toastTimerRef.current = setTimeout(() => {
+      setToast(null);
+    }, 4200);
+  };
 
   const ensurePiInitialized = () => {
     if (window.Pi && !piInitDoneRef.current) {
@@ -93,7 +104,7 @@ export default function App() {
         setRosterData(res.data);
       }
     } catch (err) {
-      setStatusMsg(err.response?.data?.error || 'Could not load guest roster.');
+      showToast(err.response?.data?.error || 'Could not load guest roster.', 'error');
     } finally {
       setLoadingRoster(false);
     }
@@ -131,12 +142,13 @@ export default function App() {
 
     return () => {
       document.removeEventListener('visibilitychange', handleVisibility);
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
       stopCamera();
     };
   }, []);
 
   useEffect(() => {
-    if (fullscreenPass) {
+    if (fullscreenPass || deleteTarget) {
       document.body.style.overflow = 'hidden';
       if (cameraActive) stopCamera();
     } else {
@@ -145,7 +157,7 @@ export default function App() {
     return () => {
       document.body.style.overflow = '';
     };
-  }, [fullscreenPass, cameraActive]);
+  }, [fullscreenPass, deleteTarget, cameraActive]);
 
   useEffect(() => {
     if (activeTab !== 'checkin' && cameraActive) {
@@ -160,32 +172,32 @@ export default function App() {
   }, [user]);
 
   const onIncompletePaymentFound = (payment) => {
-    setStatusMsg(`Heads up: unfinished payment (${payment.identifier}) needs attention.`);
+    showToast(`Heads up: unfinished payment (${payment.identifier}) needs attention.`, 'info');
   };
 
   const handlePiLogin = async () => {
     if (!ensurePiInitialized()) {
-      setStatusMsg('Pi SDK not found here — open this link inside the Pi Sandbox/Browser.');
+      showToast('Pi SDK not found here — open this link inside the Pi Sandbox/Browser.', 'error');
       return;
     }
     try {
-      setStatusMsg('Waking up Pi authentication...');
+      showToast('Waking up Pi authentication...', 'info');
       const auth = await window.Pi.authenticate(['username', 'payments'], onIncompletePaymentFound);
       const res = await axios.post(`${API_URL}/auth/verify`, {
         accessToken: auth.accessToken
       });
       if (res.data.success) {
         setUser(res.data.user);
-        setStatusMsg(`Welcome in, @${res.data.user.username}! Your Pi identity is verified.`);
+        showToast(`Welcome in, @${res.data.user.username}! Your Pi identity is verified.`, 'success');
       }
     } catch (err) {
-      setStatusMsg(`Couldn't complete Pi sign-in: ${err.message}`);
+      showToast(`Couldn't complete Pi sign-in: ${err.message}`, 'error');
     }
   };
 
   const handleCreateEvent = async (e) => {
     e.preventDefault();
-    if (!user) return setStatusMsg('Tap "Sign in with Pi" first so we know you’re the host.');
+    if (!user) return showToast('Tap "Sign in with Pi" first so we know you’re the host.', 'info');
     try {
       const res = await axios.post(`${API_URL}/events`, {
         host_uid: user.pi_uid,
@@ -203,42 +215,41 @@ export default function App() {
         setDescription('');
         setLocation('');
         setStartTime('');
-        setStatusMsg(`"${res.data.event.title}" is live! Grab your spot or share the invite link.`);
+        showToast(`"${res.data.event.title}" is live! Grab your spot or share the invite link.`, 'success');
         setActiveTab('events');
         loadEvents();
       }
     } catch (err) {
-      setStatusMsg(`Couldn't publish event: ${err.response?.data?.error || err.message}`);
+      showToast(`Couldn't publish event: ${err.response?.data?.error || err.message}`, 'error');
     }
   };
 
-  const handleDeleteEvent = async (ev) => {
-    if (!user) return setStatusMsg('Sign in with Pi first to manage your events.');
-    const confirmed = window.confirm(
-      `Delete "${ev.title}"? This will also remove all issued passes for it.`
-    );
-    if (!confirmed) return;
-
+  const confirmDeleteEvent = async () => {
+    if (!deleteTarget || !user) return;
+    setDeleting(true);
     try {
-      const res = await axios.delete(`${API_URL}/events/${ev._id}`, {
+      const res = await axios.delete(`${API_URL}/events/${deleteTarget._id}`, {
         data: { host_uid: user.pi_uid }
       });
       if (res.data.success) {
-        setStatusMsg(`Deleted "${ev.title}" and cleared its passes.`);
-        if (selectedHostEventId === ev._id) {
+        showToast(`Deleted "${deleteTarget.title}" and cleared its passes.`, 'success');
+        if (selectedHostEventId === deleteTarget._id) {
           setSelectedHostEventId(null);
           setRosterData(null);
         }
+        setDeleteTarget(null);
         loadEvents();
         loadMyTickets(user.pi_uid);
       }
     } catch (err) {
-      setStatusMsg(err.response?.data?.error || 'Could not delete event.');
+      showToast(err.response?.data?.error || 'Could not delete event.', 'error');
+    } finally {
+      setDeleting(false);
     }
   };
 
   const handleClaimFree = async (ev) => {
-    if (!user) return setStatusMsg('Sign in with Pi first — one verified Pioneer, one pass.');
+    if (!user) return showToast('Sign in with Pi first — one verified Pioneer, one pass.', 'info');
     try {
       const res = await axios.post(`${API_URL}/tickets/claim-free`, {
         event_id: ev._id,
@@ -246,22 +257,22 @@ export default function App() {
         attendee_username: user.username
       });
       if (res.data.success) {
-        setStatusMsg(`Pass locked in for "${ev.title}"! Your QR code is ready in My Passes.`);
+        showToast(`Pass locked in for "${ev.title}"! Your QR code is ready in My Passes.`, 'success');
         loadEvents();
         loadMyTickets(user.pi_uid);
         setActiveTab('tickets');
       }
     } catch (err) {
-      setStatusMsg(err.response?.data?.error || 'Could not claim pass');
+      showToast(err.response?.data?.error || 'Could not claim pass', 'error');
     }
   };
 
   const handlePaidTicket = async (ev) => {
-    if (!user) return setStatusMsg('Sign in with Pi first to send Pi for this pass.');
-    if (!ensurePiInitialized()) return setStatusMsg('Pi SDK not available in this window.');
+    if (!user) return showToast('Sign in with Pi first to send Pi for this pass.', 'info');
+    if (!ensurePiInitialized()) return showToast('Pi SDK not available in this window.', 'error');
 
     try {
-      setStatusMsg(`Opening Pi wallet prompt for ${ev.price_pi} Pi...`);
+      showToast(`Opening Pi wallet prompt for ${ev.price_pi} Pi...`, 'info');
       await window.Pi.createPayment(
         {
           amount: Number(ev.price_pi),
@@ -283,18 +294,18 @@ export default function App() {
               txid
             });
             if (res.data.success) {
-              setStatusMsg(`Payment settled! Your "${ev.title}" pass is now in My Passes.`);
+              showToast(`Payment settled! Your "${ev.title}" pass is now in My Passes.`, 'success');
               loadEvents();
               loadMyTickets(user.pi_uid);
               setActiveTab('tickets');
             }
           },
-          onCancel: () => setStatusMsg('No worries — payment was cancelled.'),
-          onError: (error) => setStatusMsg(`Payment hit a snag: ${error.message || error}`)
+          onCancel: () => showToast('No worries — payment was cancelled.', 'info'),
+          onError: (error) => showToast(`Payment hit a snag: ${error.message || error}`, 'error')
         }
       );
     } catch (err) {
-      setStatusMsg(`Couldn't start payment: ${err.message}`);
+      showToast(`Couldn't start payment: ${err.message}`, 'error');
     }
   };
 
@@ -302,7 +313,7 @@ export default function App() {
     const code = (rawCode || '').trim();
     if (!code) return;
     if (!user) {
-      setStatusMsg('Sign in with Pi first to scan guests at the door.');
+      showToast('Sign in with Pi first to scan guests at the door.', 'info');
       return;
     }
 
@@ -319,6 +330,7 @@ export default function App() {
         host_uid: user.pi_uid
       });
       setCheckinResult({ ok: true, data: res.data });
+      showToast(`Checked in @${res.data.attendee}!`, 'success');
       setQrInput('');
       loadEvents();
       loadMyTickets(user.pi_uid);
@@ -326,16 +338,15 @@ export default function App() {
         loadHostRoster(selectedHostEventId);
       }
     } catch (err) {
-      setCheckinResult({
-        ok: false,
-        error: err.response?.data?.error || 'Check-in failed'
-      });
+      const msg = err.response?.data?.error || 'Check-in failed';
+      setCheckinResult({ ok: false, error: msg });
+      showToast(msg, 'error');
     }
   };
 
   const handleStartCamera = async () => {
     if (!user) {
-      setStatusMsg('Sign in with Pi first so your host ID is verified before scanning.');
+      showToast('Sign in with Pi first so your host ID is verified before scanning.', 'info');
       return;
     }
     if (cameraActive) {
@@ -363,8 +374,9 @@ export default function App() {
         );
       } catch (err) {
         await stopCamera();
-        setStatusMsg(
-          `Camera couldn't start (${err.message || 'permission/HTTPS required'}). Paste the pass code below instead.`
+        showToast(
+          `Camera couldn't start (${err.message || 'permission/HTTPS required'}). Paste the pass code below instead.`,
+          'error'
         );
       }
     }, 60);
@@ -377,7 +389,7 @@ export default function App() {
 
   const exportRosterCsv = () => {
     if (!rosterData || !rosterData.attendees?.length) {
-      setStatusMsg('No attendees to export yet.');
+      showToast('No attendees to export yet.', 'info');
       return;
     }
     const header = ['Username', 'Pi UID', 'Status', 'Checked In At', 'TxID'];
@@ -400,7 +412,7 @@ export default function App() {
     link.download = `piproof-roster-${safeName}.csv`;
     link.click();
     URL.revokeObjectURL(url);
-    setStatusMsg(`Exported CSV roster for "${rosterData.event?.title}"!`);
+    showToast(`Exported CSV roster for "${rosterData.event?.title}"!`, 'success');
   };
 
   const fallbackCopy = (url) => {
@@ -411,9 +423,9 @@ export default function App() {
       tempInput.select();
       document.execCommand('copy');
       document.body.removeChild(tempInput);
-      setStatusMsg(`Invite link copied: ${url}`);
+      showToast(`Invite link copied!`, 'success');
     } catch {
-      setStatusMsg(`Copy this invite link: ${url}`);
+      showToast(`Copy this invite link: ${url}`, 'info');
     }
   };
 
@@ -426,7 +438,7 @@ export default function App() {
     if (navigator.clipboard && window.isSecureContext) {
       navigator.clipboard
         .writeText(url)
-        .then(() => setStatusMsg(`Invite link copied: ${url}`))
+        .then(() => showToast(`Invite link copied!`, 'success'))
         .catch(() => fallbackCopy(url));
     } else {
       fallbackCopy(url);
@@ -437,7 +449,7 @@ export default function App() {
     if (navigator.clipboard && window.isSecureContext) {
       navigator.clipboard
         .writeText(secret)
-        .then(() => setStatusMsg('Pass secret copied! Drop it into Door & Roster or scan its QR code.'))
+        .then(() => showToast('Pass secret copied!', 'success'))
         .catch(() => fallbackCopy(secret));
     } else {
       fallbackCopy(secret);
@@ -447,7 +459,7 @@ export default function App() {
   const downloadTicketPng = (ticket) => {
     const svgEl = document.getElementById(`qr-svg-${ticket._id}`);
     if (!svgEl) {
-      setStatusMsg('QR code not ready yet — try again in a second.');
+      showToast('QR code not ready yet — try again in a second.', 'info');
       return;
     }
 
@@ -550,10 +562,17 @@ export default function App() {
       link.download = `piproof-pass-${safeName || 'ticket'}.png`;
       link.href = canvas.toDataURL('image/png');
       link.click();
-      setStatusMsg(`Downloaded pass image for "${eventTitle}"!`);
+      showToast(`Downloaded pass image for "${eventTitle}"!`, 'success');
     };
     qrImg.src = url;
   };
+
+  // Lookup set for "already claimed" badges on event cards
+  const claimedEventIds = new Set(
+    myTickets
+      .map((t) => (typeof t.event_id === 'string' ? t.event_id : t.event_id?._id))
+      .filter(Boolean)
+  );
 
   const myHostedEvents = user
     ? events.filter((ev) => ev.host_uid === user.pi_uid)
@@ -587,6 +606,52 @@ export default function App() {
 
   return (
     <div>
+      {/* Floating Auto-Dismiss Toast */}
+      {toast && (
+        <div
+          className={`toast toast-${toast.type}`}
+          onClick={() => setToast(null)}
+          role="status"
+        >
+          <span>{toast.msg}</span>
+          <span className="toast-close">×</span>
+        </div>
+      )}
+
+      {/* Custom Delete Confirmation Modal */}
+      {deleteTarget && (
+        <div className="modal-backdrop" onClick={() => !deleting && setDeleteTarget(null)}>
+          <div className="modal-pass-card modal-danger" onClick={(e) => e.stopPropagation()}>
+            <span className="tag tag-hot">CONFIRM DELETE</span>
+            <h2 style={{ margin: '12px 0 6px', fontSize: '1.3rem' }}>
+              Delete "{deleteTarget.title}"?
+            </h2>
+            <p className="event-desc" style={{ marginBottom: 18 }}>
+              This permanently removes the event and clears all issued passes for it.
+            </p>
+            <div style={{ display: 'flex', gap: 10 }}>
+              <button
+                onClick={() => setDeleteTarget(null)}
+                disabled={deleting}
+                className="btn"
+                style={{ flex: 1 }}
+              >
+                Cancel
+              </button>
+              <button
+                onClick={confirmDeleteEvent}
+                disabled={deleting}
+                className="btn btn-danger"
+                style={{ flex: 1 }}
+              >
+                {deleting ? 'Deleting...' : 'Yes, Delete'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Fullscreen QR Pass Modal */}
       {fullscreenPass && (
         <div className="modal-backdrop" onClick={() => setFullscreenPass(null)}>
           <div className="modal-pass-card" onClick={(e) => e.stopPropagation()}>
@@ -666,14 +731,10 @@ export default function App() {
         )}
       </header>
 
-      {statusMsg && (
-        <div className="status-bar">
-          <span>{statusMsg}</span>
-          <button onClick={() => setStatusMsg('')} className="btn btn-sm">
-            Got it
-          </button>
-        </div>
-      )}
+      {/* Compact Value Prop Strip */}
+      <div className="hero-strip">
+        1 KYC-Verified Pioneer = 1 Pass • Zero Bots • Instant Pi Settlement
+      </div>
 
       <nav className="nav-strip">
         <button
@@ -782,22 +843,31 @@ export default function App() {
               </p>
             </div>
           ) : (
-            displayedEvents.map((ev, index) => {
+            displayedEvents.map((ev) => {
               const soldOut = ev.tickets_claimed >= ev.max_capacity;
               const isPaidOrDeposit = ev.ticket_type !== 'free';
               const isHost = user?.pi_uid === ev.host_uid;
+              const alreadyClaimed = user && claimedEventIds.has(ev._id);
               const pct = Math.min(100, Math.round((ev.tickets_claimed / Math.max(1, ev.max_capacity)) * 100));
               const isHot = !soldOut && pct >= 80;
+              const icon = ev.ticket_type === 'free' ? '🎟️' : ev.ticket_type === 'paid' ? '⚡' : '🔒';
+              const ribbonClass =
+                ev.ticket_type === 'free'
+                  ? 'ribbon-purple'
+                  : ev.ticket_type === 'paid'
+                    ? 'ribbon-gold'
+                    : 'ribbon-dark';
 
               return (
                 <article
                   key={ev._id}
-                  className={`event-card ${index % 2 === 1 ? 'variant-gold' : ''}`}
+                  className={`event-card ${ribbonClass} ${isPaidOrDeposit ? 'variant-gold' : ''}`}
                 >
                   <div className="event-top">
                     <div style={{ flex: 1 }}>
                       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                         <span className={`tag ${isPaidOrDeposit ? 'tag-gold' : 'tag-purple'}`}>
+                          {icon}{' '}
                           {ev.ticket_type === 'free'
                             ? 'FREE · 1 HUMAN = 1 PASS'
                             : `${ev.ticket_type.toUpperCase()} · ${ev.price_pi} π`}
@@ -807,6 +877,7 @@ export default function App() {
                         </span>
                         {isHot && <span className="tag tag-hot">SELLING FAST</span>}
                         {isHost && <span className="tag tag-dark">YOUR EVENT</span>}
+                        {alreadyClaimed && <span className="tag tag-ok">CLAIMED ✓</span>}
                       </div>
 
                       <h2 className="event-title">{ev.title}</h2>
@@ -814,7 +885,14 @@ export default function App() {
                     </div>
 
                     <div className="event-actions">
-                      {soldOut ? (
+                      {alreadyClaimed ? (
+                        <button
+                          onClick={() => setActiveTab('tickets')}
+                          className="btn btn-dark"
+                        >
+                          View Pass ✓
+                        </button>
+                      ) : soldOut ? (
                         <button disabled className="btn">
                           Spots Full
                         </button>
@@ -832,7 +910,7 @@ export default function App() {
                       </button>
                       {isHost && (
                         <button
-                          onClick={() => handleDeleteEvent(ev)}
+                          onClick={() => setDeleteTarget(ev)}
                           className="btn btn-sm btn-danger"
                         >
                           Delete
@@ -850,7 +928,7 @@ export default function App() {
                     </div>
                     <div className="cap-track">
                       <div
-                        className={`cap-fill ${isHot ? 'hot' : index % 2 === 1 ? 'gold' : ''}`}
+                        className={`cap-fill ${isHot ? 'hot' : isPaidOrDeposit ? 'gold' : ''}`}
                         style={{ width: `${pct}%` }}
                       />
                     </div>
@@ -1029,8 +1107,13 @@ export default function App() {
                   </div>
                 </div>
 
-                <div className="ticket-qr-box" onClick={() => setFullscreenPass(t)} title="Tap to enlarge">
-                  <QRCodeSVG id={`qr-svg-${t._id}`} value={t.qr_secret} size={132} />
+                <div className="ticket-stub-divider">
+                  <div className="qr-box" onClick={() => setFullscreenPass(t)} title="Tap to enlarge" style={{ cursor: 'pointer' }}>
+                    <QRCodeSVG id={`qr-svg-${t._id}`} value={t.qr_secret} size={132} />
+                  </div>
+                  <span style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: '0.7rem', fontWeight: 700 }}>
+                    TAP TO ENLARGE
+                  </span>
                 </div>
               </div>
             ))
@@ -1053,17 +1136,12 @@ export default function App() {
             </div>
 
             {cameraActive && (
-              <div
-                id={SCANNER_ELEMENT_ID}
-                style={{
-                  maxWidth: 320,
-                  marginBottom: 14,
-                  border: '3px solid #0B0E14',
-                  borderRadius: 12,
-                  overflow: 'hidden'
-                }}
-              />
+              <div className="scanner-box">
+                <div id={SCANNER_ELEMENT_ID} className="scanner-viewport" />
+              </div>
             )}
+
+            <div className="scanner-or">OR PASTE PASS SECRET</div>
 
             <form onSubmit={handleCheckin} style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
               <input
@@ -1122,25 +1200,25 @@ export default function App() {
                   <p style={{ margin: 0, fontWeight: 700 }}>Loading guest roster...</p>
                 ) : rosterData ? (
                   <div>
-                    <div className="meta-grid" style={{ marginBottom: 14 }}>
-                      <div className="meta-cell">
+                    <div className="stat-strip">
+                      <div className="stat-box">
                         <span className="meta-label">Claimed</span>
                         <span className="meta-value">{rosterData.stats.total_claimed}</span>
                       </div>
-                      <div className="meta-cell">
+                      <div className="stat-box">
                         <span className="meta-label">Checked In</span>
                         <span className="meta-value">{rosterData.stats.checked_in}</span>
                       </div>
-                      <div className="meta-cell">
+                      <div className="stat-box">
                         <span className="meta-label">Pending / No-Show</span>
                         <span className="meta-value">{rosterData.stats.pending_or_noshow}</span>
                       </div>
                     </div>
 
                     {rosterData.attendees.length === 0 ? (
-                      <p className="event-desc" style={{ margin: 0 }}>No passes claimed yet for this event.</p>
+                      <p className="event-desc" style={{ marginTop: 14 }}>No passes claimed yet for this event.</p>
                     ) : (
-                      <div style={{ display: 'grid', gap: 8 }}>
+                      <div className="roster-list">
                         {rosterData.attendees.map((a) => {
                           const isDeposit = rosterData.event?.ticket_type === 'deposit';
                           const checkedIn = a.status === 'checked_in';
