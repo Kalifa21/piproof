@@ -65,10 +65,11 @@ async function compressAndUploadCover(file, onStatus) {
   return data.secure_url;
 }
 
-const saveOrShareFile = async (blob, filename, title) => {
+const saveOrShareFile = async (blob, filename, title, onImageFallback) => {
+  const isPiBrowser = /PiBrowser|Pi Network/i.test(navigator.userAgent);
   const file = new File([blob], filename, { type: blob.type || 'application/octet-stream' });
 
-  if (navigator.canShare && navigator.canShare({ files: [file] })) {
+  if (!isPiBrowser && navigator.canShare && navigator.canShare({ files: [file] })) {
     try {
       await navigator.share({ files: [file], title });
       return 'shared';
@@ -77,24 +78,37 @@ const saveOrShareFile = async (blob, filename, title) => {
     }
   }
 
+  if (blob.type === 'image/png' && typeof onImageFallback === 'function') {
+    const reader = new FileReader();
+    const dataUrl = await new Promise((resolve, reject) => {
+      reader.onload = () => resolve(reader.result);
+      reader.onerror = reject;
+      reader.readAsDataURL(blob);
+    });
+    onImageFallback({ dataUrl, filename, title });
+    return 'preview';
+  }
+
   const url = URL.createObjectURL(blob);
   const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent);
 
-  if (isIOS) {
-    window.open(url, '_blank', 'noopener,noreferrer');
-    setTimeout(() => URL.revokeObjectURL(url), 15000);
-    return 'opened';
-  }
+  try {
+    if (isIOS || isPiBrowser) {
+      window.open(url, '_blank', 'noopener,noreferrer');
+      return 'opened';
+    }
 
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = filename;
-  link.rel = 'noopener';
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-  setTimeout(() => URL.revokeObjectURL(url), 4000);
-  return 'downloaded';
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    link.rel = 'noopener';
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    return 'downloaded';
+  } finally {
+    setTimeout(() => URL.revokeObjectURL(url), 15000);
+  }
 };
 
 const formatEventTime = (val) => {
@@ -152,6 +166,7 @@ export default function App() {
 
   // Modals
   const [fullscreenPass, setFullscreenPass] = useState(null);
+  const [savedImageModal, setSavedImageModal] = useState(null);
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [deleting, setDeleting] = useState(false);
   const [editTarget, setEditTarget] = useState(null);
@@ -263,7 +278,6 @@ export default function App() {
     const params = new URLSearchParams(window.location.search);
     const slug = params.get('event');
     if (slug) setFocusedSlug(slug);
-    // Warm up Render API to reduce cold-start delay during Pi login
     fetch(API_URL.replace(/\/api\/?$/, '/'), { method: 'GET' }).catch(() => {});
     loadEvents();
 
@@ -302,7 +316,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (fullscreenPass || deleteTarget || editTarget) {
+    if (fullscreenPass || savedImageModal || deleteTarget || editTarget) {
       document.body.style.overflow = 'hidden';
       if (cameraActive) stopCamera();
     } else {
@@ -311,7 +325,7 @@ export default function App() {
     return () => {
       document.body.style.overflow = '';
     };
-  }, [fullscreenPass, deleteTarget, editTarget, cameraActive]);
+  }, [fullscreenPass, savedImageModal, deleteTarget, editTarget, cameraActive]);
 
   useEffect(() => {
     if (activeTab !== 'checkin' && cameraActive) {
@@ -617,11 +631,8 @@ export default function App() {
     await submitCheckinCode(qrInput);
   };
 
-  const exportRosterCsv = async () => {
-    if (!rosterData || !rosterData.attendees?.length) {
-      showToast('No attendees to export yet.', 'info');
-      return;
-    }
+  const buildRosterCsv = () => {
+    if (!rosterData?.attendees?.length) return '';
     const header = ['Username', 'Pi UID', 'Status', 'Checked In At', 'TxID'];
     const rows = rosterData.attendees.map((a) => [
       `@${a.attendee_username}`,
@@ -630,9 +641,47 @@ export default function App() {
       a.checked_in_at ? new Date(a.checked_in_at).toISOString() : '',
       a.txid || ''
     ]);
-    const csv = [header, ...rows]
+    return [header, ...rows]
       .map((r) => r.map((v) => `"${String(v).replace(/"/g, '""')}"`).join(','))
       .join('\n');
+  };
+
+  const fallbackCopy = (url) => {
+    try {
+      const tempInput = document.createElement('input');
+      tempInput.value = url;
+      document.body.appendChild(tempInput);
+      tempInput.select();
+      document.execCommand('copy');
+      document.body.removeChild(tempInput);
+      showToast('Copied!', 'success');
+    } catch {
+      showToast('Copy not supported here.', 'info');
+    }
+  };
+
+  const copyRosterCsv = () => {
+    const csv = buildRosterCsv();
+    if (!csv) {
+      showToast('No attendees to copy yet.', 'info');
+      return;
+    }
+    if (navigator.clipboard && window.isSecureContext) {
+      navigator.clipboard
+        .writeText(csv)
+        .then(() => showToast('Roster CSV copied to clipboard!', 'success'))
+        .catch(() => fallbackCopy(csv));
+    } else {
+      fallbackCopy(csv);
+    }
+  };
+
+  const exportRosterCsv = async () => {
+    const csv = buildRosterCsv();
+    if (!csv) {
+      showToast('No attendees to export yet.', 'info');
+      return;
+    }
 
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
     const safeName = (rosterData.event?.title || 'event').toLowerCase().replace(/[^a-z0-9]+/g, '-');
@@ -650,20 +699,6 @@ export default function App() {
         : `Exported CSV roster for "${rosterData.event?.title}"!`,
       'success'
     );
-  };
-
-  const fallbackCopy = (url) => {
-    try {
-      const tempInput = document.createElement('input');
-      tempInput.value = url;
-      document.body.appendChild(tempInput);
-      tempInput.select();
-      document.execCommand('copy');
-      document.body.removeChild(tempInput);
-      showToast('Invite link copied!', 'success');
-    } catch {
-      showToast(`Copy this invite link: ${url}`, 'info');
-    }
   };
 
   const copyInvite = (ev) => {
@@ -823,13 +858,16 @@ export default function App() {
           const mode = await saveOrShareFile(
             blob,
             `piproof-pass-${safeName || 'ticket'}.png`,
-            `PiProof Pass — ${eventTitle}`
+            `PiProof Pass — ${eventTitle}`,
+            (preview) => setSavedImageModal(preview)
           );
           if (mode === 'cancelled') return;
           showToast(
             mode === 'shared'
               ? `Shared pass image for "${eventTitle}"!`
-              : `Pass image ready for "${eventTitle}"!`,
+              : mode === 'preview'
+                ? 'Long-press the pass to save it.'
+                : `Pass image ready for "${eventTitle}"!`,
             'success'
           );
         }, 'image/png');
@@ -1116,6 +1154,27 @@ export default function App() {
                 Close
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Pi Browser Long-Press Save Pass Image Modal */}
+      {savedImageModal && (
+        <div className="modal-backdrop" onClick={() => setSavedImageModal(null)}>
+          <div className="modal-pass-card" onClick={(e) => e.stopPropagation()}>
+            <span className="tag tag-gold">SAVE PASS IMAGE</span>
+            <h3 style={{ margin: '10px 0 6px' }}>{savedImageModal.title}</h3>
+            <p className="event-desc" style={{ marginBottom: 12 }}>
+              Press and hold the pass below to save it to your gallery in Pi Browser.
+            </p>
+            <img
+              src={savedImageModal.dataUrl}
+              alt={savedImageModal.filename}
+              style={{ width: '100%', border: '2px solid #0B0E14', display: 'block', marginBottom: 14 }}
+            />
+            <button onClick={() => setSavedImageModal(null)} className="btn btn-dark" style={{ width: '100%' }}>
+              Done
+            </button>
           </div>
         </div>
       )}
@@ -1616,9 +1675,14 @@ export default function App() {
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginBottom: 12 }}>
               <h2 style={{ margin: 0 }}>Host Guest Roster</h2>
               {rosterData?.attendees?.length > 0 && (
-                <button onClick={exportRosterCsv} className="btn btn-sm btn-gold">
-                  Export CSV
-                </button>
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                  <button onClick={copyRosterCsv} className="btn btn-sm">
+                    Copy CSV
+                  </button>
+                  <button onClick={exportRosterCsv} className="btn btn-sm btn-gold">
+                    Export CSV
+                  </button>
+                </div>
               )}
             </div>
 

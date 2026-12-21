@@ -82,25 +82,29 @@ kbd {
   align-items: center;
   gap: 16px;
   flex-wrap: wrap;
-  background: var(--surface);
+  background: linear-gradient(135deg, var(--pi-purple-dark) 0%, var(--pi-purple) 100%);
+  color: #FFFFFF;
   border: var(--line);
   box-shadow: var(--shadow);
   padding: 18px 22px;
   margin-bottom: 14px;
 }
 
+.topbar h1 {
+  color: #FFFFFF;
+}
+
 .topbar-sub {
   margin: 6px 0 0;
-  color: var(--ink-soft);
+  color: #EDE9FE;
   font-size: 0.94rem;
   line-height: 1.4;
 }
 
 .user-chip {
-  background: var(--surface);
-  color: var(--ink);
-  border: var(--line);
-  border-left: 6px solid var(--pi-purple);
+  background: rgba(11, 14, 20, 0.35);
+  color: #FFFFFF;
+  border: 2px solid #FFFFFF;
   box-shadow: var(--shadow-sm);
   padding: 9px 14px;
   text-align: right;
@@ -109,7 +113,7 @@ kbd {
 
 .user-chip-meta {
   font-size: 0.72rem;
-  color: var(--ink-soft);
+  color: #DDD6FE;
   font-family: 'JetBrains Mono', monospace;
 }
 
