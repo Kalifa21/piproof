@@ -620,6 +620,18 @@ textarea.input {
   word-break: break-all;
 }
 
+/* Save Pass Preview Image (Preserve Native Long-Press in Pi Browser) */
+.save-pass-preview-img {
+  width: 100%;
+  border: 2px solid #0B0E14;
+  display: block;
+  margin-bottom: 14px;
+  -webkit-touch-callout: default;
+  -webkit-user-select: auto;
+  user-select: auto;
+  pointer-events: auto;
+}
+
 /* Status Bars, Stats & Roster */
 .status-bar {
   display: flex;

@@ -65,52 +65,6 @@ async function compressAndUploadCover(file, onStatus) {
   return data.secure_url;
 }
 
-const saveOrShareFile = async (blob, filename, title, onImageFallback) => {
-  const isPiBrowser = /PiBrowser|Pi Network/i.test(navigator.userAgent);
-  const file = new File([blob], filename, { type: blob.type || 'application/octet-stream' });
-
-  if (!isPiBrowser && navigator.canShare && navigator.canShare({ files: [file] })) {
-    try {
-      await navigator.share({ files: [file], title });
-      return 'shared';
-    } catch (err) {
-      if (err?.name === 'AbortError') return 'cancelled';
-    }
-  }
-
-  if (blob.type === 'image/png' && typeof onImageFallback === 'function') {
-    const reader = new FileReader();
-    const dataUrl = await new Promise((resolve, reject) => {
-      reader.onload = () => resolve(reader.result);
-      reader.onerror = reject;
-      reader.readAsDataURL(blob);
-    });
-    onImageFallback({ dataUrl, filename, title });
-    return 'preview';
-  }
-
-  const url = URL.createObjectURL(blob);
-  const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent);
-
-  try {
-    if (isIOS || isPiBrowser) {
-      window.open(url, '_blank', 'noopener,noreferrer');
-      return 'opened';
-    }
-
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = filename;
-    link.rel = 'noopener';
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    return 'downloaded';
-  } finally {
-    setTimeout(() => URL.revokeObjectURL(url), 15000);
-  }
-};
-
 const formatEventTime = (val) => {
   if (!val) return 'TBA';
   const d = new Date(val);
@@ -196,6 +150,7 @@ export default function App() {
   const piInitDoneRef = useRef(false);
   const toastTimerRef = useRef(null);
   const userRef = useRef(null);
+  const savedImageUrlRef = useRef(null);
 
   const showToast = (msg, type = 'info') => {
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
@@ -203,6 +158,59 @@ export default function App() {
     toastTimerRef.current = setTimeout(() => {
       setToast(null);
     }, 4200);
+  };
+
+  const closeSavedImageModal = () => {
+    if (savedImageUrlRef.current) {
+      URL.revokeObjectURL(savedImageUrlRef.current);
+      savedImageUrlRef.current = null;
+    }
+    setSavedImageModal(null);
+  };
+
+  const saveOrShareFile = async (blob, filename, title, onImageFallback) => {
+    const isPiBrowser = /PiBrowser|Pi Network/i.test(navigator.userAgent);
+    const file = new File([blob], filename, { type: blob.type || 'application/octet-stream' });
+
+    if (!isPiBrowser && navigator.canShare && navigator.canShare({ files: [file] })) {
+      try {
+        await navigator.share({ files: [file], title });
+        return 'shared';
+      } catch (err) {
+        if (err?.name === 'AbortError') return 'cancelled';
+      }
+    }
+
+    if (blob.type === 'image/png' && typeof onImageFallback === 'function') {
+      if (savedImageUrlRef.current) {
+        URL.revokeObjectURL(savedImageUrlRef.current);
+      }
+      const blobUrl = URL.createObjectURL(blob);
+      savedImageUrlRef.current = blobUrl;
+      onImageFallback({ blob, previewUrl: blobUrl, filename, title });
+      return 'preview';
+    }
+
+    const url = URL.createObjectURL(blob);
+    const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent);
+
+    try {
+      if (isIOS || isPiBrowser) {
+        window.open(url, '_blank', 'noopener,noreferrer');
+        return 'opened';
+      }
+
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = filename;
+      link.rel = 'noopener';
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      return 'downloaded';
+    } finally {
+      setTimeout(() => URL.revokeObjectURL(url), 15000);
+    }
   };
 
   const ensurePiInitialized = () => {
@@ -311,6 +319,10 @@ export default function App() {
       axios.interceptors.response.eject(interceptorId);
       document.removeEventListener('visibilitychange', handleVisibility);
       if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+      if (savedImageUrlRef.current) {
+        URL.revokeObjectURL(savedImageUrlRef.current);
+        savedImageUrlRef.current = null;
+      }
       stopCamera();
     };
   }, []);
@@ -866,7 +878,7 @@ export default function App() {
             mode === 'shared'
               ? `Shared pass image for "${eventTitle}"!`
               : mode === 'preview'
-                ? 'Long-press the pass to save it.'
+                ? 'Long-press the pass, tap Open Image, or take a screenshot.'
                 : `Pass image ready for "${eventTitle}"!`,
             'success'
           );
@@ -1160,7 +1172,7 @@ export default function App() {
 
       {/* Pi Browser Long-Press Save Pass Image Modal */}
       {savedImageModal && (
-        <div className="modal-backdrop" onClick={() => setSavedImageModal(null)}>
+        <div className="modal-backdrop" onClick={closeSavedImageModal}>
           <div className="modal-pass-card" onClick={(e) => e.stopPropagation()}>
             <span className="tag tag-gold">SAVE PASS IMAGE</span>
             <h3 style={{ margin: '10px 0 6px' }}>{savedImageModal.title}</h3>
@@ -1168,11 +1180,50 @@ export default function App() {
               Press and hold the pass below to save it to your gallery in Pi Browser.
             </p>
             <img
-              src={savedImageModal.dataUrl}
+              src={savedImageModal.previewUrl}
               alt={savedImageModal.filename}
-              style={{ width: '100%', border: '2px solid #0B0E14', display: 'block', marginBottom: 14 }}
+              className="save-pass-preview-img"
             />
-            <button onClick={() => setSavedImageModal(null)} className="btn btn-dark" style={{ width: '100%' }}>
+            <div style={{ display: 'flex', gap: 8, marginBottom: 10 }}>
+              {savedImageModal.blob && navigator.clipboard && window.ClipboardItem && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      await navigator.clipboard.write([
+                        new ClipboardItem({ 'image/png': savedImageModal.blob })
+                      ]);
+                      showToast('Pass image copied to clipboard!', 'success');
+                    } catch {
+                      showToast('Pi Browser blocked image copy — tap Open Image or take a screenshot to save.', 'info');
+                    }
+                  }}
+                  className="btn btn-gold"
+                  style={{ flex: 1 }}
+                >
+                  Copy Image
+                </button>
+              )}
+              <a
+                href={savedImageModal.previewUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={(e) => {
+                  const opened = window.open(savedImageModal.previewUrl, '_blank', 'noopener,noreferrer');
+                  if (!opened) {
+                    e.preventDefault();
+                    showToast('Pi Browser blocked opening a new tab — take a screenshot of the pass above to save it.', 'info');
+                  } else {
+                    e.preventDefault();
+                  }
+                }}
+                className="btn btn-purple"
+                style={{ flex: 1 }}
+              >
+                Open Image
+              </a>
+            </div>
+            <button onClick={closeSavedImageModal} className="btn btn-dark" style={{ width: '100%' }}>
               Done
             </button>
           </div>
